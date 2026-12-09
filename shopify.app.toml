@@ -1,7 +1,7 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "f826cfcb0aaee4c2e1644dac7125afb7"
-application_url = "https://example.com"
+application_url = "https://makermove.vercel.app"
 embedded = true
 name = "Maker Move"
 
