@@ -3,7 +3,7 @@
 # that fills in client_id and keeps the settings below.
 client_id = ""
 name = "MakerMove"
-application_url = "https://makermove.example.com"
+application_url = "https://makermove.vercel.app"
 embedded = true
 
 [build]
@@ -14,9 +14,9 @@ automatically_update_urls_on_dev = false
 
 [auth]
 redirect_urls = [
-  "https://makermove.example.com/auth/callback",
-  "https://makermove.example.com/auth/shopify/callback",
-  "https://makermove.example.com/api/auth/callback"
+  "https://makermove.vercel.app/auth/callback",
+  "https://makermove.vercel.app/auth/shopify/callback",
+  "https://makermove.vercel.app/api/auth/callback"
 ]
 
 [access_scopes]
