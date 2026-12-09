@@ -375,7 +375,8 @@ export default function SendToEtsy() {
                     />
                   </s-table-cell>
                   <s-table-cell>
-                    <s-stack direction="inline" gap="small" alignItems="center">
+                    {/* A grid keeps the thumbnail beside long titles instead of wrapping above them. */}
+                    <s-grid gridTemplateColumns="auto 1fr" gap="small" alignItems="center">
                       <s-thumbnail src={r.image ?? undefined} alt="" size="small" />
                       <s-stack direction="block" gap="small-300">
                         <s-link href={`shopify://admin/products/${numericId(r.id)}`} target="_blank">
@@ -387,7 +388,7 @@ export default function SendToEtsy() {
                             .join(" · ")}
                         </s-text>
                       </s-stack>
-                    </s-stack>
+                    </s-grid>
                   </s-table-cell>
                   <s-table-cell>{formatMoney(r.price, r.currency)}</s-table-cell>
                   <s-table-cell>{r.stock ?? "Not tracked"}</s-table-cell>
