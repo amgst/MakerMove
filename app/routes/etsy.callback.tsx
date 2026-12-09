@@ -18,8 +18,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   if (!state || !code) return { error: "This link is missing details from Etsy. Start again from the app." };
 
   try {
-    const shop = await completeConnect(state, code);
-    throw redirect(`https://${shop}/admin/apps/${process.env.SHOPIFY_API_KEY}`);
+    const { shop, grantedWrite } = await completeConnect(state, code);
+    // Someone who just allowed listing creation came from Send to Etsy, so return them there.
+    throw redirect(`https://${shop}/admin/apps/${process.env.SHOPIFY_API_KEY}${grantedWrite ? "/app/export" : ""}`);
   } catch (e) {
     if (e instanceof Response) throw e;
     console.error(e);

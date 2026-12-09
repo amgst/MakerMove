@@ -1,0 +1,374 @@
+import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
+import type { ExportSettings } from "@prisma/client";
+import prisma from "../db.server";
+import { decodeEntities, EtsyError, type EtsyClient, type EtsyInventoryInput, type ListingForm } from "./etsy.server";
+
+/**
+ * Shopify product → Etsy draft listing.
+ * New listings are always drafts: Etsy charges its listing fee only when the merchant publishes one.
+ * Sending a product again updates its listing (text, tags, prices, stock, SKUs) and leaves its photos alone.
+ */
+
+type Admin = AdminApiContext;
+
+const MAX_IMAGES = 20;
+const MAX_TITLE = 140;
+const MAX_TAGS = 13;
+const MAX_TAG_LENGTH = 20;
+const MAX_QUANTITY = 999;
+const MIN_PRICE = 0.2;
+/** Etsy's custom variation properties. Etsy listings can vary on at most two of them. */
+const CUSTOM_PROPERTIES = [513, 514];
+
+const WEIGHT_UNITS: Record<string, string> = { GRAMS: "g", KILOGRAMS: "kg", OUNCES: "oz", POUNDS: "lb" };
+
+async function gql<T>(admin: Admin, query: string, variables?: Record<string, unknown>): Promise<T> {
+  const res = await admin.graphql(query, { variables });
+  const json = (await res.json()) as { data?: T; errors?: unknown };
+  if (!json.data) throw new Error("Shopify API error: " + JSON.stringify(json.errors));
+  return json.data;
+}
+
+export async function getExportSettings(shop: string): Promise<ExportSettings> {
+  return (
+    (await prisma.exportSettings.findUnique({ where: { shop } })) ??
+    (await prisma.exportSettings.create({ data: { shop } }))
+  );
+}
+
+/** What is still missing before listings can be created, in the merchant's words. */
+export function missingSettings(s: ExportSettings) {
+  const missing: string[] = [];
+  if (!s.taxonomyId) missing.push("an Etsy category");
+  if (!s.shippingProfileId) missing.push("a shipping profile");
+  return missing;
+}
+
+// ---------- Text clean-up for Etsy's rules ----------
+
+/** Named entities Shopify's rich text editor writes, beyond the ones decodeEntities handles. */
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  ndash: "–",
+  mdash: "—",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  hellip: "…",
+  bull: "•",
+  middot: "·",
+  deg: "°",
+  times: "×",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+  euro: "€",
+  pound: "£",
+};
+
+/** Shopify descriptions are HTML; Etsy's are plain text. */
+export function htmlToText(html: string) {
+  const text = html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<li[^>]*>/gi, "• ")
+    .replace(/<\/(p|div|h[1-6]|li|ul|ol|tr|table|blockquote)>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&([a-z]+);/gi, (m, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? m);
+  return decodeEntities(text)
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Etsy titles: letters, numbers, punctuation and symbols; %, :, & and + at most once each. */
+export function etsyTitle(title: string) {
+  const seen = new Set<string>();
+  const clean = [...title.replace(/[^\p{L}\p{Nd}\p{P}\p{Sm}\p{Zs}™©®]/gu, " ")]
+    .filter((ch) => {
+      if (!"%:&+".includes(ch)) return true;
+      if (seen.has(ch)) return false;
+      seen.add(ch);
+      return true;
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean.length > MAX_TITLE ? clean.slice(0, MAX_TITLE).replace(/\s+\S*$/, "") || clean.slice(0, MAX_TITLE) : clean;
+}
+
+/** Etsy tags: up to 13, each up to 20 characters of letters, numbers, spaces, - and '. Longer tags are dropped. */
+export function etsyTags(tags: string[], exclude: string[] = []) {
+  const skip = new Set(exclude.map((t) => t.toLowerCase()));
+  const out: string[] = [];
+  for (const raw of tags) {
+    const tag = raw.replace(/[^\p{L}\p{Nd}\p{Zs}\-'™©®]/gu, " ").replace(/\s+/g, " ").trim();
+    if (!tag || tag.length > MAX_TAG_LENGTH || skip.has(tag.toLowerCase())) continue;
+    if (out.some((t) => t.toLowerCase() === tag.toLowerCase())) continue;
+    out.push(tag);
+    if (out.length === MAX_TAGS) break;
+  }
+  return out;
+}
+
+// ---------- Shopify product ----------
+
+type ShopifyVariant = {
+  sku: string | null;
+  price: string;
+  inventoryQuantity: number | null;
+  selectedOptions: { name: string; value: string }[];
+  inventoryItem: { tracked: boolean; measurement: { weight: { value: number; unit: string } | null } | null };
+};
+
+type ShopifyProduct = {
+  id: string;
+  title: string;
+  descriptionHtml: string;
+  tags: string[];
+  hasOnlyDefaultVariant: boolean;
+  options: { name: string; position: number }[];
+  media: { nodes: { image?: { url: string; altText: string | null } | null }[] };
+  variants: { nodes: ShopifyVariant[] };
+};
+
+async function loadProduct(admin: Admin, id: string) {
+  const data = await gql<{ product: ShopifyProduct | null }>(
+    admin,
+    `#graphql
+    query MakerMoveExportProduct($id: ID!) {
+      product(id: $id) {
+        id
+        title
+        descriptionHtml
+        tags
+        hasOnlyDefaultVariant
+        options { name position }
+        media(first: 20, query: "media_type:IMAGE") {
+          nodes {
+            ... on MediaImage { image { url(transform: { preferredContentType: JPG }) altText } }
+          }
+        }
+        variants(first: 250) {
+          nodes {
+            sku
+            price
+            inventoryQuantity
+            selectedOptions { name value }
+            inventoryItem { tracked measurement { weight { value unit } } }
+          }
+        }
+      }
+    }`,
+    { id },
+  );
+  return data.product;
+}
+
+// ---------- Inventory planning ----------
+
+type Offer = { values: string[]; sku: string; price: number; quantity: number };
+
+/**
+ * The smallest set of properties that decides `pick` for every product. Etsy needs to know whether
+ * price, stock and SKU differ per variation (e.g. price only varies by Size), or are the same for all.
+ */
+function onProperty(offers: Offer[], props: number[], pick: (o: Offer) => string | number) {
+  const subsets: number[][] = props.length === 2 ? [[], [0], [1], [0, 1]] : props.length === 1 ? [[], [0]] : [[]];
+  for (const subset of subsets) {
+    const seen = new Map<string, string | number>();
+    const ok = offers.every((o) => {
+      const key = subset.map((i) => o.values[i]).join("\u0000");
+      const v = pick(o);
+      if (!seen.has(key)) seen.set(key, v);
+      return seen.get(key) === v;
+    });
+    if (ok) return subset.map((i) => props[i]);
+  }
+  return props;
+}
+
+export function planInventory(
+  product: Pick<ShopifyProduct, "hasOnlyDefaultVariant" | "options" | "variants">,
+  settings: Pick<ExportSettings, "priceAdjustment" | "untrackedQuantity" | "readinessStateId">,
+) {
+  const options = product.hasOnlyDefaultVariant
+    ? []
+    : [...product.options].sort((a, b) => a.position - b.position).map((o) => o.name);
+  if (options.length > CUSTOM_PROPERTIES.length)
+    throw new Error(
+      `Etsy listings can vary on at most 2 options, and this product has ${options.length} (${options.join(", ")}). Combine or remove an option in Shopify first.`,
+    );
+
+  const adjust = (n: number) => Math.round(n * (1 + settings.priceAdjustment / 100) * 100) / 100;
+  const offers: Offer[] = product.variants.nodes.map((v) => ({
+    values: options.map((name) => v.selectedOptions.find((o) => o.name === name)?.value ?? ""),
+    sku: (v.sku ?? "").trim(),
+    price: adjust(parseFloat(v.price) || 0),
+    quantity: Math.min(
+      MAX_QUANTITY,
+      Math.max(0, v.inventoryItem.tracked ? (v.inventoryQuantity ?? 0) : settings.untrackedQuantity),
+    ),
+  }));
+  if (!offers.length) throw new Error("This product has no variants.");
+
+  const cheap = offers.filter((o) => o.price < MIN_PRICE);
+  if (cheap.length) throw new Error(`Etsy’s lowest price is ${MIN_PRICE.toFixed(2)}. Raise the price in Shopify first.`);
+  const inStock = offers.filter((o) => o.quantity > 0);
+  if (!inStock.length) throw new Error("Out of stock. Etsy needs at least one item in stock to create a listing.");
+
+  const props = CUSTOM_PROPERTIES.slice(0, options.length);
+  const readiness = settings.readinessStateId ? Number(settings.readinessStateId) : undefined;
+  const inventory: EtsyInventoryInput = {
+    products: offers.map((o) => ({
+      sku: o.sku,
+      property_values: props.map((property_id, i) => ({
+        property_id,
+        property_name: options[i],
+        value_ids: [],
+        values: [o.values[i]],
+      })),
+      offerings: [
+        {
+          price: o.price,
+          quantity: o.quantity,
+          // A sold-out variation stays on the listing but can't be bought.
+          is_enabled: o.quantity > 0,
+          ...(readiness ? { readiness_state_id: readiness } : {}),
+        },
+      ],
+    })),
+    price_on_property: onProperty(offers, props, (o) => o.price),
+    quantity_on_property: onProperty(offers, props, (o) => o.quantity),
+    sku_on_property: onProperty(offers, props, (o) => o.sku),
+    readiness_state_on_property: [],
+  };
+
+  return {
+    inventory,
+    /** Listing-level values createDraftListing asks for; the inventory call then sets the real ones. */
+    price: Math.min(...inStock.map((o) => o.price)),
+    quantity: Math.min(MAX_QUANTITY, inStock.reduce((n, o) => n + o.quantity, 0)),
+    hasVariations: props.length > 0,
+    hasSku: offers.some((o) => o.sku),
+  };
+}
+
+// ---------- Export ----------
+
+export type ExportResult =
+  | { productId: string; ok: true; action: "created" | "updated"; listingId: string; title: string; warnings: string[] }
+  | { productId: string; ok: false; error: string };
+
+/** Etsy listing ids already linked to these Shopify products, with where the link came from. */
+export async function linkedListings(shop: string, productIds: string[]) {
+  const rows = await prisma.importedListing.findMany({
+    where: { shop, shopifyProductId: { in: productIds } },
+    select: { etsyListingId: true, shopifyProductId: true, origin: true },
+  });
+  return Object.fromEntries(rows.map((r) => [r.shopifyProductId, { listingId: r.etsyListingId, origin: r.origin }]));
+}
+
+export async function exportProduct(
+  admin: Admin,
+  etsy: EtsyClient,
+  shop: string,
+  productId: string,
+  settings: ExportSettings,
+  taxonomyId: number,
+): Promise<ExportResult> {
+  try {
+    const product = await loadProduct(admin, productId);
+    if (!product) throw new Error("This product no longer exists in Shopify.");
+
+    const link = await prisma.importedListing.findFirst({ where: { shop, shopifyProductId: productId } });
+    if (link?.origin === "etsy")
+      throw new Error("This product was imported from Etsy, so it’s already on Etsy. Re-import it from the Etsy listings page instead.");
+
+    const plan = planInventory(product, settings);
+    const title = etsyTitle(product.title);
+    if (!title) throw new Error("The title has no characters Etsy accepts.");
+    const description = htmlToText(product.descriptionHtml) || title;
+    const tags = etsyTags(product.tags);
+    const weight = product.variants.nodes.find((v) => v.inventoryItem.measurement?.weight?.value)?.inventoryItem
+      .measurement?.weight;
+    const weightUnit = weight ? WEIGHT_UNITS[weight.unit] : undefined;
+
+    const content: ListingForm = {
+      title,
+      description,
+      tags: tags.join(","),
+      ...(weight && weightUnit ? { item_weight: weight.value, item_weight_unit: weightUnit } : {}),
+    };
+
+    // Sent before: update that listing. If it was deleted on Etsy, create a new one.
+    if (link) {
+      try {
+        await etsy.updateListing(link.etsyListingId, content);
+        await etsy.updateInventory(link.etsyListingId, plan.inventory);
+        await prisma.importedListing.update({ where: { id: link.id }, data: { title: product.title } });
+        return { productId, ok: true, action: "updated", listingId: link.etsyListingId, title: product.title, warnings: [] };
+      } catch (e) {
+        if (!(e instanceof EtsyError && e.status === 404)) throw e;
+        await prisma.importedListing.delete({ where: { id: link.id } });
+      }
+    }
+
+    const listing = await etsy.createDraftListing({
+      ...content,
+      quantity: plan.quantity,
+      price: plan.price.toFixed(2),
+      who_made: settings.whoMade,
+      when_made: settings.whenMade,
+      is_supply: settings.isSupply,
+      taxonomy_id: taxonomyId,
+      type: "physical",
+      shipping_profile_id: settings.shippingProfileId ?? undefined,
+      readiness_state_id: settings.readinessStateId ?? undefined,
+      return_policy_id: settings.returnPolicyId ?? undefined,
+    });
+    const listingId = String(listing.listing_id);
+
+    // Link right away, so a retry after a later failure updates this draft instead of making another.
+    await prisma.importedListing.upsert({
+      where: { shop_etsyListingId: { shop, etsyListingId: listingId } },
+      create: { shop, etsyListingId: listingId, shopifyProductId: productId, title: product.title, origin: "shopify" },
+      update: { shopifyProductId: productId, title: product.title, origin: "shopify" },
+    });
+
+    const warnings: string[] = [];
+    if (plan.hasVariations || plan.hasSku) {
+      try {
+        await etsy.updateInventory(listingId, plan.inventory);
+      } catch (e) {
+        warnings.push(
+          `The draft was created, but its variations, prices and SKUs couldn’t be saved (${e instanceof Error ? e.message : "Etsy error"}). Send it again to retry.`,
+        );
+      }
+    }
+
+    const images = product.media.nodes.flatMap((n) => (n.image ? [n.image] : [])).slice(0, MAX_IMAGES);
+    let failedImages = 0;
+    for (const [i, img] of images.entries()) {
+      try {
+        const res = await fetch(img.url);
+        if (!res.ok) throw new Error(`download failed (${res.status})`);
+        const blob = await res.blob();
+        await etsy.uploadImage(listingId, blob, `photo-${i + 1}.jpg`, i + 1, img.altText || undefined);
+      } catch (e) {
+        failedImages++;
+        console.error(`Photo ${i + 1} of ${productId} wasn’t uploaded to Etsy listing ${listingId}`, e);
+      }
+    }
+    if (failedImages)
+      warnings.push(`${failedImages} of ${images.length} photos couldn’t be uploaded. Add them in the Etsy listing editor.`);
+    if (!images.length) warnings.push("This product has no photos. Etsy needs at least one before you can publish it.");
+
+    return { productId, ok: true, action: "created", listingId, title: product.title, warnings };
+  } catch (e) {
+    console.error(`Export of ${productId} to Etsy failed`, e);
+    return { productId, ok: false, error: e instanceof Error ? e.message : "Couldn’t send this product to Etsy." };
+  }
+}

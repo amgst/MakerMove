@@ -1,0 +1,294 @@
+import { useEffect, useState } from "react";
+import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useFetcher, useLoaderData } from "react-router";
+import { useAppBridge } from "@shopify/app-bridge-react";
+import { boundary } from "@shopify/shopify-app-react-router/server";
+import { authenticate } from "../shopify.server";
+import prisma from "../db.server";
+import {
+  EtsyError,
+  etsyFor,
+  type EtsyProcessingProfile,
+  type EtsyReturnPolicy,
+  type EtsyShippingProfile,
+} from "../lib/etsy.server";
+import { getExportSettings } from "../lib/exporter.server";
+import { WHEN_MADE, WHO_MADE } from "../lib/export.shared";
+import { CategoryPicker, type Category } from "../components/CategoryPicker";
+
+const SHIPPING_PROFILES_URL = "https://www.etsy.com/your/shops/me/tools/shipping-profiles";
+
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  const { session } = await authenticate.admin(request);
+  const etsy = await etsyFor(session.shop);
+  const settings = await getExportSettings(session.shop);
+  if (!etsy) return { settings, connected: false as const };
+
+  // Each list loads on its own, so one failing doesn't hide the others.
+  const load = async <T,>(fn: () => Promise<{ results: T[] }>) => {
+    try {
+      return { items: (await fn()).results, error: null as string | null };
+    } catch (e) {
+      console.error(e);
+      return { items: [] as T[], error: e instanceof EtsyError ? e.message : "Couldn’t load this from Etsy." };
+    }
+  };
+  const [shipping, processing, returns] = await Promise.all([
+    load<EtsyShippingProfile>(etsy.shippingProfiles),
+    load<EtsyProcessingProfile>(etsy.processingProfiles),
+    load<EtsyReturnPolicy>(etsy.returnPolicies),
+  ]);
+
+  return {
+    settings,
+    connected: true as const,
+    etsyCurrency: etsy.connection.etsyCurrency,
+    shipping: { error: shipping.error, items: shipping.items.map((p) => ({ id: String(p.shipping_profile_id), label: p.title })) },
+    processing: {
+      error: processing.error,
+      items: processing.items.map((p) => ({ id: String(p.readiness_state_id), label: processingLabel(p) })),
+    },
+    returns: { error: returns.error, items: returns.items.map((p) => ({ id: String(p.return_policy_id), label: returnLabel(p) })) },
+  };
+};
+
+function processingLabel(p: EtsyProcessingProfile) {
+  if (p.processing_days_display_label) return p.processing_days_display_label;
+  const kind = p.readiness_state === "made_to_order" ? "Made to order" : "Ready to ship";
+  const { min_processing_days: min, max_processing_days: max } = p;
+  if (min == null || max == null) return kind;
+  return `${kind}, ${min === max ? min : `${min}–${max}`} days`;
+}
+
+function returnLabel(p: EtsyReturnPolicy) {
+  const what = [p.accepts_returns && "returns", p.accepts_exchanges && "exchanges"].filter(Boolean).join(" and ");
+  if (!what) return "No returns or exchanges";
+  return `Accepts ${what}${p.return_deadline ? ` within ${p.return_deadline} days` : ""}`;
+}
+
+const optionalId = (v: FormDataEntryValue | null) => (v && /^\d+$/.test(String(v)) ? String(v) : null);
+
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { session } = await authenticate.admin(request);
+  const form = await request.formData();
+
+  const adj = parseFloat(String(form.get("priceAdjustment") || "0").replace(",", "."));
+  if (!Number.isFinite(adj) || adj < -90 || adj > 1000)
+    return { ok: false, error: "Price adjustment must be between -90% and 1000%." };
+  const qty = parseInt(String(form.get("untrackedQuantity") || "1"), 10);
+  if (!Number.isFinite(qty) || qty < 1 || qty > 999)
+    return { ok: false, error: "Quantity for products that don’t track stock must be between 1 and 999." };
+
+  const whoMade = String(form.get("whoMade"));
+  const whenMade = String(form.get("whenMade"));
+  const taxonomyId = optionalId(form.get("taxonomyId"));
+  const data = {
+    whoMade: WHO_MADE.some((o) => o.value === whoMade) ? whoMade : "i_did",
+    whenMade: WHEN_MADE.some((o) => o.value === whenMade) ? whenMade : "made_to_order",
+    isSupply: form.get("isSupply") === "true",
+    taxonomyId: taxonomyId ? Number(taxonomyId) : null,
+    taxonomyPath: taxonomyId ? String(form.get("taxonomyPath") || "").slice(0, 500) || null : null,
+    shippingProfileId: optionalId(form.get("shippingProfileId")),
+    readinessStateId: optionalId(form.get("readinessStateId")),
+    returnPolicyId: optionalId(form.get("returnPolicyId")),
+    priceAdjustment: Math.round(adj * 100) / 100,
+    untrackedQuantity: qty,
+  };
+  await prisma.exportSettings.upsert({ where: { shop: session.shop }, create: { shop: session.shop, ...data }, update: data });
+  return { ok: true, error: null };
+};
+
+const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+const checked = (e: Event) => (e.currentTarget as HTMLInputElement).checked;
+
+export default function ExportSettingsPage() {
+  const data = useLoaderData<typeof loader>();
+  const { settings } = data;
+  const save = useFetcher<typeof action>();
+  const app = useAppBridge();
+
+  const [whoMade, setWhoMade] = useState(settings.whoMade);
+  const [whenMade, setWhenMade] = useState(settings.whenMade);
+  const [isSupply, setIsSupply] = useState(settings.isSupply);
+  const [category, setCategory] = useState<Category | null>(
+    settings.taxonomyId ? { id: settings.taxonomyId, path: settings.taxonomyPath || `Category ${settings.taxonomyId}` } : null,
+  );
+  const [shippingProfileId, setShippingProfileId] = useState(settings.shippingProfileId ?? "");
+  const [readinessStateId, setReadinessStateId] = useState(settings.readinessStateId ?? "");
+  const [returnPolicyId, setReturnPolicyId] = useState(settings.returnPolicyId ?? "");
+  const [priceAdjustment, setPriceAdjustment] = useState(String(settings.priceAdjustment));
+  const [untrackedQuantity, setUntrackedQuantity] = useState(String(settings.untrackedQuantity));
+
+  useEffect(() => {
+    if (save.state === "idle" && save.data?.ok) app.toast.show("Settings saved");
+  }, [save.state, save.data, app]);
+
+  if (!data.connected) {
+    return (
+      <s-page heading="Etsy listing settings" inlineSize="base">
+        <s-banner tone="warning" heading="Connect your Etsy shop first">
+          <s-paragraph>These settings come from your Etsy shop, so connect it on the home page.</s-paragraph>
+          <s-button slot="secondary-actions" href="/app">
+            Go to home
+          </s-button>
+        </s-banner>
+      </s-page>
+    );
+  }
+
+  const { shipping, processing, returns } = data;
+  // Pick the only choice automatically when there is just one.
+  const shippingValue = shippingProfileId || (shipping.items.length === 1 ? shipping.items[0].id : "");
+  const processingValue = readinessStateId || (processing.items.length === 1 ? processing.items[0].id : "");
+
+  const submit = () =>
+    save.submit(
+      {
+        whoMade,
+        whenMade,
+        isSupply: String(isSupply),
+        taxonomyId: category ? String(category.id) : "",
+        taxonomyPath: category?.path ?? "",
+        shippingProfileId: shippingValue,
+        readinessStateId: processingValue,
+        returnPolicyId,
+        priceAdjustment,
+        untrackedQuantity,
+      },
+      { method: "post" },
+    );
+
+  return (
+    <s-page heading="Etsy listing settings" inlineSize="base">
+      <s-button slot="primary-action" variant="primary" loading={save.state !== "idle"} onClick={submit}>
+        Save
+      </s-button>
+
+      {save.data?.error && <s-banner tone="critical">{save.data.error}</s-banner>}
+
+      <s-section heading="About your items">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            Etsy asks these questions for every listing. They apply to every product you send, and you can change them
+            per listing on Etsy before publishing.
+          </s-paragraph>
+          <s-select label="Who made them?" value={whoMade} onChange={(e: Event) => setWhoMade(value(e))}>
+            {WHO_MADE.map((o) => (
+              <s-option key={o.value} value={o.value}>
+                {o.label}
+              </s-option>
+            ))}
+          </s-select>
+          <s-select label="When were they made?" value={whenMade} onChange={(e: Event) => setWhenMade(value(e))}>
+            {WHEN_MADE.map((o) => (
+              <s-option key={o.value} value={o.value}>
+                {o.label}
+              </s-option>
+            ))}
+          </s-select>
+          <s-checkbox
+            label="These are craft supplies or tools"
+            details="Leave this off for finished products."
+            checked={isSupply}
+            onChange={(e: Event) => setIsSupply(checked(e))}
+          />
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Category">
+        <CategoryPicker
+          value={category}
+          onChange={setCategory}
+          label="Default Etsy category"
+          details="Used unless you choose another category when you send products."
+        />
+      </s-section>
+
+      <s-section heading="Shipping and processing">
+        <s-stack direction="block" gap="base">
+          {shipping.error ? (
+            <s-banner tone="critical">{shipping.error}</s-banner>
+          ) : shipping.items.length === 0 ? (
+            <s-banner tone="warning" heading="No shipping profiles on Etsy">
+              <s-paragraph>Etsy needs a shipping profile for every physical listing. Create one on Etsy, then reload this page.</s-paragraph>
+              <s-button slot="secondary-actions" href={SHIPPING_PROFILES_URL} target="_blank">
+                Open Etsy shipping settings
+              </s-button>
+            </s-banner>
+          ) : (
+            <s-select label="Shipping profile" value={shippingValue} onChange={(e: Event) => setShippingProfileId(value(e))}>
+              {!shippingValue && <s-option value="">Choose a shipping profile</s-option>}
+              {shipping.items.map((p) => (
+                <s-option key={p.id} value={p.id}>
+                  {p.label}
+                </s-option>
+              ))}
+            </s-select>
+          )}
+
+          {processing.error ? (
+            <s-banner tone="critical">{processing.error}</s-banner>
+          ) : (
+            processing.items.length > 0 && (
+              <s-select
+                label="Processing time"
+                value={processingValue}
+                onChange={(e: Event) => setReadinessStateId(value(e))}
+              >
+                {!processingValue && <s-option value="">Choose a processing profile</s-option>}
+                {processing.items.map((p) => (
+                  <s-option key={p.id} value={p.id}>
+                    {p.label}
+                  </s-option>
+                ))}
+              </s-select>
+            )
+          )}
+
+          {returns.error ? (
+            <s-banner tone="critical">{returns.error}</s-banner>
+          ) : (
+            <s-select label="Return policy" value={returnPolicyId} onChange={(e: Event) => setReturnPolicyId(value(e))}>
+              <s-option value="">Etsy’s default for your shop</s-option>
+              {returns.items.map((p) => (
+                <s-option key={p.id} value={p.id}>
+                  {p.label}
+                </s-option>
+              ))}
+            </s-select>
+          )}
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Prices and stock">
+        <s-stack direction="block" gap="base">
+          <s-number-field
+            label="Price adjustment"
+            suffix="%"
+            details={
+              data.etsyCurrency
+                ? `Shopify prices are changed by this percentage and listed in your Etsy currency (${data.etsyCurrency}). Use it to cover Etsy’s fees or to convert currency.`
+                : "Shopify prices are changed by this percentage. Use it to cover Etsy’s fees or to convert currency."
+            }
+            value={priceAdjustment}
+            min={-90}
+            max={1000}
+            step={0.01}
+            onInput={(e: Event) => setPriceAdjustment(value(e))}
+          />
+          <s-number-field
+            label="Quantity for products that don’t track stock"
+            details="Etsy needs a quantity for every listing. Products that track stock in Shopify use their own quantity, up to 999."
+            value={untrackedQuantity}
+            min={1}
+            max={999}
+            step={1}
+            onInput={(e: Event) => setUntrackedQuantity(value(e))}
+          />
+        </s-stack>
+      </s-section>
+    </s-page>
+  );
+}
+
+export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);

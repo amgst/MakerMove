@@ -40,6 +40,8 @@ model EtsyConnection {
   etsyShopName String
   etsyShopUrl  String?
   etsyCurrency String?
+  /// Space-separated Etsy scopes granted; listings_w is needed to send products to Etsy.
+  scopes       String   @default("listings_r shops_r")
   accessToken  String
   refreshToken String
   expiresAt    DateTime
@@ -52,6 +54,7 @@ model EtsyOAuthState {
   state        String   @id
   shop         String
   codeVerifier String
+  scopes       String   @default("listings_r shops_r")
   createdAt    DateTime @default(now())
 
   @@index([createdAt])
@@ -69,16 +72,35 @@ model ImportSettings {
   updatedAt       DateTime @updatedAt
 }
 
-/// One Etsy listing copied into Shopify.
+/// An Etsy listing linked to a Shopify product: imported from Etsy (origin "etsy")
+/// or sent to Etsy from Shopify (origin "shopify"). Either way, doing it again updates the same pair.
 model ImportedListing {
   id               String   @id @default(cuid())
   shop             String
   etsyListingId    String
   shopifyProductId String
   title            String
+  origin           String   @default("etsy") // etsy | shopify
   importedAt       DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
   @@unique([shop, etsyListingId])
   @@index([shop, importedAt])
+  @@index([shop, shopifyProductId])
+}
+
+/// Defaults for Etsy listings created from Shopify products. Etsy requires fields Shopify doesn't have.
+model ExportSettings {
+  shop              String   @id
+  whoMade           String   @default("i_did") // i_did | someone_else | collective
+  whenMade          String   @default("made_to_order")
+  isSupply          Boolean  @default(false)
+  taxonomyId        Int?
+  taxonomyPath      String?
+  shippingProfileId String?
+  readinessStateId  String?
+  returnPolicyId    String?
+  priceAdjustment   Float    @default(0) // percent, e.g. 10 = +10%
+  untrackedQuantity Int      @default(1) // Etsy quantity for products that don't track stock
+  updatedAt         DateTime @updatedAt
 }

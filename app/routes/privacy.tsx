@@ -31,7 +31,7 @@ export default function Privacy() {
 
           <p>
             {appName} (“the App”) is provided by {developer} (“we”, “us”). The App copies a merchant’s Etsy listings
-            into their Shopify store. This policy explains what information the App collects, how it is used and
+            into their Shopify store and, if the merchant chooses, sends Shopify products to Etsy as draft listings. This policy explains what information the App collects, how it is used and
             shared, and the choices you have.
           </p>
 
@@ -46,19 +46,22 @@ export default function Privacy() {
               shop URL and currency, and the access and refresh tokens Etsy issues. Tokens are encrypted at rest.
             </li>
             <li>
-              <strong>Import records.</strong> Your import settings, and which Etsy listing IDs were imported as which
-              Shopify products, so importing again updates the same product.
+              <strong>Import and listing records.</strong> Your import and Etsy listing settings, and which Etsy listing
+              IDs are linked to which Shopify products, so importing or sending again updates the same product or
+              listing.
             </li>
           </ul>
           <p>
             Listing content (titles, descriptions, photos, prices, stock) is read from Etsy when you view or import
-            listings and written to your Shopify store; we do not keep a copy. The App does not access or store
+            listings and written to your Shopify store, or read from your Shopify store and written to Etsy when you send
+            products to Etsy; we do not keep a copy. The App does not access or store
             information about your customers or orders on Etsy or Shopify.
           </p>
 
           <h2>How we use information</h2>
           <ul>
             <li>To show your Etsy listings and create or update the matching products in your Shopify store.</li>
+            <li>When you send products to Etsy, to create and update the matching draft listings in your Etsy shop.</li>
             <li>To keep the App secure, fix problems and respond to support requests.</li>
           </ul>
 
@@ -66,7 +69,8 @@ export default function Privacy() {
           <p>
             We do not sell your information. We share it only with the service providers needed to run the App (our
             hosting and database providers), with Shopify and Etsy as the platforms the App connects, or when required
-            by law. The App’s access to Etsy is read-only.
+            by law. The App’s access to Etsy is read-only unless you allow it to create listings; it then edits only the
+            listings it created and never publishes or deletes them.
           </p>
 
           <h2>Retention</h2>

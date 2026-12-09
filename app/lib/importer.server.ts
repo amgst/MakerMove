@@ -224,7 +224,7 @@ export async function importListing(
 
     await prisma.importedListing.upsert({
       where: { shop_etsyListingId: { shop, etsyListingId: listingId } },
-      create: { shop, etsyListingId: listingId, shopifyProductId: product.id, title: product.title },
+      create: { shop, etsyListingId: listingId, shopifyProductId: product.id, title: product.title, origin: "etsy" },
       update: { shopifyProductId: product.id, title: product.title },
     });
 
@@ -282,11 +282,11 @@ async function publish(admin: Admin, productId: string, publicationId: string) {
   );
 }
 
-/** Imported Etsy listing ids for this shop, mapped to their Shopify product ids. */
+/** Etsy listing ids linked to a Shopify product (imported, or sent from Shopify), with that product and where the link came from. */
 export async function importedMap(shop: string, listingIds: string[]) {
   const rows = await prisma.importedListing.findMany({
     where: { shop, etsyListingId: { in: listingIds } },
-    select: { etsyListingId: true, shopifyProductId: true },
+    select: { etsyListingId: true, shopifyProductId: true, origin: true },
   });
-  return Object.fromEntries(rows.map((r) => [r.etsyListingId, r.shopifyProductId]));
+  return Object.fromEntries(rows.map((r) => [r.etsyListingId, { productId: r.shopifyProductId, origin: r.origin }]));
 }

@@ -7,7 +7,7 @@ import db from "../db.server";
  * authenticate.webhook verifies the HMAC signature and answers 401 if it is invalid.
  *
  * MakerMove stores no customer data: only the shop's session, its Etsy connection,
- * its import settings and which Etsy listings became which Shopify products.
+ * its import and Etsy listing settings, and which Etsy listings are linked to which Shopify products.
  */
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { shop, topic } = await authenticate.webhook(request);
@@ -25,6 +25,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         db.etsyConnection.deleteMany({ where: { shop } }),
         db.etsyOAuthState.deleteMany({ where: { shop } }),
         db.importSettings.deleteMany({ where: { shop } }),
+        db.exportSettings.deleteMany({ where: { shop } }),
         db.importedListing.deleteMany({ where: { shop } }),
       ]);
       break;

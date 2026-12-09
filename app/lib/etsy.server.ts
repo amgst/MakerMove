@@ -2,14 +2,18 @@ import prisma from "../db.server";
 import { decrypt, encrypt, pkceChallenge, randomToken } from "./crypto.server";
 
 /**
- * Etsy Open API v3: OAuth 2.0 (authorization code + PKCE) and the listing reads the importer needs.
+ * Etsy Open API v3: OAuth 2.0 (authorization code + PKCE), the listing reads the importer needs,
+ * and the listing writes used to send Shopify products to Etsy.
  * Docs: https://developers.etsy.com/documentation/
  */
 
 const AUTHORIZE_URL = "https://www.etsy.com/oauth/connect";
 const TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token";
 const API = "https://api.etsy.com/v3/application";
-const SCOPES = ["listings_r", "shops_r"];
+/** Read-only by default; listings_w is asked for only when the merchant turns on sending products to Etsy. */
+const READ_SCOPES = ["listings_r", "shops_r"];
+const WRITE_SCOPES = [...READ_SCOPES, "listings_w"];
+export const canWrite = (scopes: string | null | undefined) => (scopes ?? "").split(" ").includes("listings_w");
 const STATE_TTL_MS = 15 * 60 * 1000;
 
 export class EtsyError extends Error {
@@ -45,18 +49,27 @@ export const etsyConfigured = () => Boolean(process.env.ETSY_API_KEY && process.
 
 // ---------- OAuth ----------
 
-/** Start "Connect Etsy": store a PKCE verifier for this shop and return Etsy's consent URL. */
-export async function beginConnect(shop: string) {
+/**
+ * Start "Connect Etsy": store a PKCE verifier for this shop and return Etsy's consent URL.
+ * Asks for write access when `write` is true, or when the current connection already has it,
+ * so reconnecting never quietly takes away access the merchant granted.
+ */
+export async function beginConnect(shop: string, write?: boolean) {
   const state = randomToken(24);
   const codeVerifier = randomToken(48);
+  if (write === undefined) {
+    const conn = await prisma.etsyConnection.findUnique({ where: { shop }, select: { scopes: true } });
+    write = canWrite(conn?.scopes);
+  }
+  const scopes = (write ? WRITE_SCOPES : READ_SCOPES).join(" ");
   await prisma.etsyOAuthState.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - STATE_TTL_MS) } } });
-  await prisma.etsyOAuthState.create({ data: { state, shop, codeVerifier } });
+  await prisma.etsyOAuthState.create({ data: { state, shop, codeVerifier, scopes } });
 
   const url = new URL(AUTHORIZE_URL);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", clientId());
   url.searchParams.set("redirect_uri", redirectUri());
-  url.searchParams.set("scope", SCOPES.join(" "));
+  url.searchParams.set("scope", scopes);
   url.searchParams.set("state", state);
   url.searchParams.set("code_challenge", pkceChallenge(codeVerifier));
   url.searchParams.set("code_challenge_method", "S256");
@@ -79,7 +92,10 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
   return json as TokenResponse;
 }
 
-/** Finish "Connect Etsy": exchange the code, look up the Etsy shop and save the connection. */
+/**
+ * Finish "Connect Etsy": exchange the code, look up the Etsy shop and save the connection.
+ * `grantedWrite` is true when this sign-in added permission to create listings.
+ */
 export async function completeConnect(state: string, code: string) {
   const pending = await prisma.etsyOAuthState.findUnique({ where: { state } });
   if (!pending) throw new EtsyError("This Etsy sign-in link has expired. Start again from the app.");
@@ -105,12 +121,14 @@ export async function completeConnect(state: string, code: string) {
     etsyShopName: shop.shop_name,
     etsyShopUrl: shop.url ?? null,
     etsyCurrency: shop.currency_code ?? null,
+    scopes: pending.scopes,
     accessToken: encrypt(token.access_token),
     refreshToken: encrypt(token.refresh_token),
     expiresAt: new Date(Date.now() + token.expires_in * 1000),
   };
+  const previous = await prisma.etsyConnection.findUnique({ where: { shop: pending.shop }, select: { scopes: true } });
   await prisma.etsyConnection.upsert({ where: { shop: pending.shop }, create: { shop: pending.shop, ...data }, update: data });
-  return pending.shop;
+  return { shop: pending.shop, grantedWrite: canWrite(pending.scopes) && !canWrite(previous?.scopes) };
 }
 
 export async function disconnect(shop: string) {
@@ -119,22 +137,51 @@ export async function disconnect(shop: string) {
 
 // ---------- API calls ----------
 
-async function call<T>(accessToken: string, path: string, query?: Record<string, string | number | undefined>): Promise<T> {
+type Query = Record<string, string | number | undefined>;
+
+/** A request body: form fields (Etsy's listing endpoints), JSON (inventory) or multipart (images). */
+type Body = { form: Record<string, string | number | boolean | undefined> } | { json: unknown } | { multipart: FormData };
+
+type Request = { method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE"; query?: Query; body?: Body };
+
+async function call<T>(accessToken: string, path: string, req: Request = {}): Promise<T> {
   const url = new URL(API + path);
-  for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+  for (const [k, v] of Object.entries(req.query ?? {})) if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+
+  const headers: Record<string, string> = {
+    "x-api-key": apiKeyHeader(),
+    Authorization: `Bearer ${accessToken}`,
+    Accept: "application/json",
+  };
+  let body: BodyInit | undefined;
+  const b = req.body;
+  if (b && "form" in b) {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(b.form)) if (v !== undefined && v !== "") params.set(k, String(v));
+    body = params;
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+  } else if (b && "json" in b) {
+    body = JSON.stringify(b.json);
+    headers["Content-Type"] = "application/json";
+  } else if (b && "multipart" in b) {
+    body = b.multipart; // fetch sets the multipart boundary itself
+  }
 
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, {
-      headers: { "x-api-key": apiKeyHeader(), Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-    });
+    const res = await fetch(url, { method: req.method ?? "GET", headers, body });
     // Etsy allows ~10 requests a second; back off briefly when limited.
     if (res.status === 429 && attempt < 3) {
       await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       continue;
     }
+    if (res.status === 204) return undefined as T;
     const json = (await res.json().catch(() => ({}))) as T & { error?: string };
     if (!res.ok) {
-      throw new EtsyError(json.error || `Etsy request failed (${res.status})`, res.status, res.status === 401);
+      const message =
+        res.status === 403 && req.method && req.method !== "GET"
+          ? "Etsy didn’t allow MakerMove to change this listing. Reconnect Etsy and allow MakerMove to create listings."
+          : json.error || `Etsy request failed (${res.status})`;
+      throw new EtsyError(message, res.status, res.status === 401);
     }
     return json;
   }
@@ -162,21 +209,24 @@ export async function etsyFor(shop: string) {
     });
   };
 
-  const get = async <T,>(path: string, query?: Record<string, string | number | undefined>): Promise<T> => {
+  const send = async <T,>(path: string, req: Request = {}): Promise<T> => {
     if (expiresAt.getTime() < Date.now() + 60_000) await refresh();
     try {
-      return await call<T>(accessToken, path, query);
+      return await call<T>(accessToken, path, req);
     } catch (e) {
       if (e instanceof EtsyError && e.status === 401) {
         await refresh();
-        return call<T>(accessToken, path, query);
+        return call<T>(accessToken, path, req);
       }
       throw e;
     }
   };
+  const get = <T,>(path: string, query?: Query) => send<T>(path, { query });
+  const shopPath = `/shops/${conn.etsyShopId}`;
 
   return {
     connection: conn,
+    canWrite: canWrite(conn.scopes),
 
     listings: (state: ListingState, limit: number, offset: number) =>
       get<{ count: number; results: EtsyListing[] }>(`/shops/${conn.etsyShopId}/listings`, {
@@ -191,7 +241,70 @@ export async function etsyFor(shop: string) {
     listing: (id: string) => get<EtsyListing>(`/listings/${id}`, { includes: "Images" }),
 
     inventory: (id: string) => get<EtsyInventory>(`/listings/${id}/inventory`),
+
+    taxonomy: () => get<{ results: TaxonomyNode[] }>(`/seller-taxonomy/nodes`),
+
+    // Etsy-only details a new listing needs.
+    shippingProfiles: () => get<{ results: EtsyShippingProfile[] }>(`${shopPath}/shipping-profiles`),
+    returnPolicies: () => get<{ results: EtsyReturnPolicy[] }>(`${shopPath}/policies/return`),
+    processingProfiles: () =>
+      get<{ results: EtsyProcessingProfile[] }>(`${shopPath}/readiness-state-definitions`, { limit: 100 }),
+
+    // Writes (need listings_w).
+    createDraftListing: (form: ListingForm) =>
+      send<EtsyListing>(`${shopPath}/listings`, { method: "POST", body: { form } }),
+    updateListing: (id: string, form: ListingForm) =>
+      send<EtsyListing>(`${shopPath}/listings/${id}`, { method: "PATCH", body: { form } }),
+    updateInventory: (id: string, inventory: EtsyInventoryInput) =>
+      send<EtsyInventory>(`/listings/${id}/inventory`, { method: "PUT", body: { json: inventory } }),
+    uploadImage: (id: string, image: Blob, filename: string, rank: number, altText?: string) => {
+      const form = new FormData();
+      form.set("image", image, filename);
+      form.set("rank", String(rank));
+      if (altText) form.set("alt_text", altText.slice(0, 500));
+      return send<EtsyImage>(`${shopPath}/listings/${id}/images`, { method: "POST", body: { multipart: form } });
+    },
   };
+}
+
+// ---------- Seller taxonomy (Etsy categories) ----------
+
+export type EtsyCategory = { id: number; path: string };
+
+type TaxonomyNode = { id: number; name: string; children?: TaxonomyNode[] };
+
+let taxonomyCache: { at: number; list: EtsyCategory[] } | null = null;
+
+/** Every Etsy category as "Parent > Child" paths. The tree rarely changes, so it is kept for a day. */
+export async function etsyCategories(etsy: EtsyClient): Promise<EtsyCategory[]> {
+  if (taxonomyCache && taxonomyCache.at > Date.now() - 24 * 60 * 60 * 1000) return taxonomyCache.list;
+  const res = await etsy.taxonomy();
+  const list: EtsyCategory[] = [];
+  const walk = (nodes: TaxonomyNode[], parent: string) => {
+    for (const n of nodes) {
+      const path = parent ? `${parent} > ${n.name}` : n.name;
+      list.push({ id: n.id, path });
+      if (n.children?.length) walk(n.children, path);
+    }
+  };
+  walk(res.results, "");
+  taxonomyCache = { at: Date.now(), list };
+  return list;
+}
+
+export function searchCategories(list: EtsyCategory[], q: string, limit = 30) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  return list
+    .filter((c) => words.every((w) => c.path.toLowerCase().includes(w)))
+    .map((c) => {
+      // Prefer matches in the last part of the path ("Earrings" before "Jewelry > ... > Earring hooks").
+      const leaf = c.path.slice(c.path.lastIndexOf(">") + 1).toLowerCase();
+      return { c, score: words.filter((w) => leaf.includes(w)).length * 10 - c.path.length / 100 };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.c);
 }
 
 export type EtsyClient = NonNullable<Awaited<ReturnType<typeof etsyFor>>>;
@@ -223,6 +336,39 @@ export type EtsyListing = {
   item_weight_unit?: string | null;
   who_made?: string;
   images?: EtsyImage[];
+};
+
+export type EtsyShippingProfile = { shipping_profile_id: number; title: string };
+
+export type EtsyReturnPolicy = {
+  return_policy_id: number;
+  accepts_returns: boolean;
+  accepts_exchanges: boolean;
+  return_deadline: number | null;
+};
+
+export type EtsyProcessingProfile = {
+  readiness_state_id: number;
+  readiness_state: "ready_to_ship" | "made_to_order";
+  min_processing_days?: number;
+  max_processing_days?: number;
+  processing_days_display_label?: string;
+};
+
+/** Form fields for createDraftListing / updateListing. Arrays (tags) are sent comma-separated. */
+export type ListingForm = Record<string, string | number | boolean | undefined>;
+
+export type EtsyInventoryInput = {
+  products: {
+    sku: string;
+    property_values: { property_id: number; property_name: string; value_ids: number[]; values: string[] }[];
+    /** readiness_state_id is the processing profile; shops that don't use them leave it out. */
+    offerings: { price: number; quantity: number; is_enabled: boolean; readiness_state_id?: number }[];
+  }[];
+  price_on_property: number[];
+  quantity_on_property: number[];
+  sku_on_property: number[];
+  readiness_state_on_property: number[];
 };
 
 export type EtsyInventory = {

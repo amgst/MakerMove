@@ -16,7 +16,19 @@ const FAQ = [
   },
   {
     q: "Does MakerMove change my Etsy shop?",
-    a: "No. MakerMove has read-only access to your Etsy listings. It never edits, deactivates or deletes anything on Etsy.",
+    a: "Only if you allow it. Importing needs read-only access. If you choose Send to Etsy and allow MakerMove to create listings, it creates new listings as drafts and edits only the listings it created. It never publishes, deactivates or deletes anything on Etsy.",
+  },
+  {
+    q: "How do I send Shopify products to Etsy?",
+    a: "Open Send to Etsy, allow MakerMove to create listings, and fill in Etsy listing settings: who made your items, a category, a shipping profile and, if your shop uses them, a processing profile. Then choose products and an Etsy category and select Send. Each product becomes a draft listing with its photos, description, tags, variations, prices, SKUs and stock.",
+  },
+  {
+    q: "Will sending products to Etsy cost money?",
+    a: "Not by itself. MakerMove creates drafts, and Etsy charges its listing fee when you publish a draft on Etsy.",
+  },
+  {
+    q: "Why was a product skipped when sending to Etsy?",
+    a: "Etsy allows at most 2 options per listing (for example Size and Color), needs at least one item in stock, and has a minimum price. The results list says which rule a product didn’t meet. Products imported from Etsy are already on Etsy, so they can’t be sent back.",
   },
   {
     q: "What happens if I import a listing again?",

@@ -34,7 +34,7 @@ const FEATURES = [
   { title: "Complete products", text: "Title, description, photos, tags, weight, SKUs and every variation with its own price." },
   { title: "Stock included", text: "Quantities from Etsy are set at your primary location, or skip stock if you prefer." },
   { title: "Re-sync anytime", text: "Import a listing again to update its Shopify product with the latest from Etsy." },
-  { title: "Read-only on Etsy", text: "MakerMove never changes or deletes anything in your Etsy shop." },
+  { title: "Shopify to Etsy too", text: "Send Shopify products to Etsy as draft listings, ready for you to review and publish." },
 ];
 
 export default function Landing() {

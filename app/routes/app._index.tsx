@@ -38,6 +38,7 @@ type Row = {
   url: string;
   hasVariations: boolean;
   productId: string | null;
+  origin: string | null;
 };
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -57,7 +58,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { connection: c } = etsy;
   const [ctx, importedCount] = await Promise.all([
     shopContext(admin),
-    prisma.importedListing.count({ where: { shop } }),
+    prisma.importedListing.count({ where: { shop, origin: "etsy" } }),
   ]);
   const connection = {
     shopName: c.etsyShopName,
@@ -82,7 +83,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         image: img?.url_570xN ?? null,
         url: l.url,
         hasVariations: l.has_variations,
-        productId: imported[String(l.listing_id)] ?? null,
+        productId: imported[String(l.listing_id)]?.productId ?? null,
+        origin: imported[String(l.listing_id)]?.origin ?? null,
       };
     });
     return { ...base, connection, listings: { rows, count: res.count, error: null as string | null, reconnect: false } };
@@ -216,7 +218,8 @@ export default function Index() {
           <s-stack direction="block" gap="base">
             <s-paragraph>
               Sign in to Etsy to give MakerMove read-only access to your listings. You choose which listings to copy into
-              Shopify, with their photos, variations, prices and stock.
+              Shopify, with their photos, variations, prices and stock. To send Shopify products to Etsy as well, you
+              can allow that later from Send to Etsy.
             </s-paragraph>
             <s-stack direction="inline" gap="base">
               <s-button
@@ -228,7 +231,7 @@ export default function Index() {
               </s-button>
             </s-stack>
             <s-text color="subdued">
-              MakerMove only reads from Etsy. It never changes or deletes anything in your Etsy shop.
+              Until you allow it, MakerMove only reads from Etsy and never changes anything in your Etsy shop.
             </s-text>
           </s-stack>
         </s-section>
@@ -373,7 +376,7 @@ export default function Index() {
                   <s-table-cell>
                     {r.productId ? (
                       <s-link href={`shopify://admin/products/${numericId(r.productId)}`} target="_blank">
-                        <s-badge tone="success">Imported</s-badge>
+                        <s-badge tone="success">{r.origin === "shopify" ? "From Shopify" : "Imported"}</s-badge>
                       </s-link>
                     ) : (
                       <s-badge tone="neutral">Not imported</s-badge>
@@ -399,6 +402,7 @@ export default function Index() {
             <s-text color="subdued">
               {connection.importedCount} listing{connection.importedCount === 1 ? "" : "s"} imported
             </s-text>
+            <s-link href="/app/export">Send Shopify products to Etsy</s-link>
           </s-stack>
           <s-button
             tone="critical"
