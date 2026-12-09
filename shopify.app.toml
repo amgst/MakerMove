@@ -1,16 +1,16 @@
 # Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
 
 client_id = "f826cfcb0aaee4c2e1644dac7125afb7"
+name = "Maker Move"
 application_url = "https://makermove.vercel.app"
 embedded = true
-name = "Maker Move"
 
 [webhooks]
 api_version = "2026-10"
 
 [access_scopes]
 # Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
-scopes = "write_products,write_inventory,read_locations,write_publications"
+scopes = ""
 optional_scopes = [ ]
 use_legacy_install_flow = false
 
