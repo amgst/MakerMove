@@ -1,0 +1,84 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Resolved at runtime by app/db.server.ts and at build time by
+  // scripts/migrate.mjs, which accept any of Neon/Vercel's variable names.
+  url      = env("DATABASE_URL")
+}
+
+model Session {
+  id                  String    @id
+  shop                String
+  state               String
+  isOnline            Boolean   @default(false)
+  scope               String?
+  expires             DateTime?
+  accessToken         String
+  userId              BigInt?
+  firstName           String?
+  lastName            String?
+  email               String?
+  accountOwner        Boolean   @default(false)
+  locale              String?
+  collaborator        Boolean?  @default(false)
+  emailVerified       Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+/// The Etsy shop a Shopify store is connected to. Tokens are encrypted (app/lib/crypto.server.ts).
+model EtsyConnection {
+  shop         String   @id
+  etsyUserId   String
+  etsyShopId   String
+  etsyShopName String
+  etsyShopUrl  String?
+  etsyCurrency String?
+  accessToken  String
+  refreshToken String
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+/// A pending "Connect Etsy" sign-in: the PKCE verifier is kept until Etsy redirects back.
+model EtsyOAuthState {
+  state        String   @id
+  shop         String
+  codeVerifier String
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+/// Settings the merchant chose for imports.
+model ImportSettings {
+  shop            String   @id
+  status          String   @default("DRAFT") // DRAFT | ACTIVE
+  publish         Boolean  @default(false)
+  syncInventory   Boolean  @default(true)
+  priceAdjustment Float    @default(0) // percent, e.g. 10 = +10%
+  extraTag        String   @default("etsy-import")
+  vendor          String   @default("")
+  updatedAt       DateTime @updatedAt
+}
+
+/// One Etsy listing copied into Shopify.
+model ImportedListing {
+  id               String   @id @default(cuid())
+  shop             String
+  etsyListingId    String
+  shopifyProductId String
+  title            String
+  importedAt       DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([shop, etsyListingId])
+  @@index([shop, importedAt])
+}

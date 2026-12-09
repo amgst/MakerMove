@@ -1,0 +1,43 @@
+# This file stores configurations for your Shopify app.
+# Run `npm run config:link` to link it to an app in your Partner Dashboard:
+# that fills in client_id and keeps the settings below.
+client_id = ""
+name = "MakerMove"
+application_url = "https://makermove.example.com"
+embedded = true
+
+[build]
+# Keep the production URL; don't overwrite it with a tunnel URL during `shopify app dev`.
+# Etsy only accepts the exact redirect URL registered with your Etsy app, so a
+# changing tunnel URL would break "Connect Etsy" during development.
+automatically_update_urls_on_dev = false
+
+[auth]
+redirect_urls = [
+  "https://makermove.example.com/auth/callback",
+  "https://makermove.example.com/auth/shopify/callback",
+  "https://makermove.example.com/api/auth/callback"
+]
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "write_products,write_inventory,read_locations,read_publications,write_publications"
+
+[webhooks]
+api_version = "2026-10"
+
+  # Handled by: /app/routes/webhooks.app.uninstalled.tsx
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+  # Handled by: /app/routes/webhooks.app.scopes_update.tsx
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
+
+  # Mandatory privacy compliance topics for App Store apps.
+  # Handled by: /app/routes/webhooks.compliance.tsx
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/compliance"
+  compliance_topics = [ "customers/data_request", "customers/redact", "shop/redact" ]

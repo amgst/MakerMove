@@ -1,0 +1,56 @@
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import { EtsyError, etsyFor, LISTING_STATES, type ListingState } from "../lib/etsy.server";
+import { getSettings, importListing, shopContext, type ImportResult } from "../lib/importer.server";
+
+/**
+ * Resource route used by the listings page (App Bridge adds the session token to these fetches).
+ * GET  ?state=active  → every listing id in that state, for "Import all".
+ * POST ids=1,2,3      → imports up to BATCH listings and returns one result per listing.
+ */
+
+const BATCH = 5;
+
+// Copying images can take a while; allow longer than the default function limit.
+export const config = { maxDuration: 300 };
+
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  const { session } = await authenticate.admin(request);
+  const etsy = await etsyFor(session.shop);
+  if (!etsy) return Response.json({ error: "Connect your Etsy shop first." }, { status: 400 });
+
+  const param = new URL(request.url).searchParams.get("state") as ListingState;
+  const state = LISTING_STATES.includes(param) ? param : "active";
+  try {
+    const ids: string[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = await etsy.listings(state, 100, offset);
+      ids.push(...page.results.map((l) => String(l.listing_id)));
+      if (page.results.length < 100 || ids.length >= page.count) break;
+    }
+    return Response.json({ ids });
+  } catch (e) {
+    console.error(e);
+    return Response.json({ error: e instanceof EtsyError ? e.message : "Couldn’t load your Etsy listings." }, { status: 502 });
+  }
+};
+
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { admin, session } = await authenticate.admin(request);
+  const etsy = await etsyFor(session.shop);
+  if (!etsy) return Response.json({ error: "Connect your Etsy shop first." }, { status: 400 });
+
+  const form = await request.formData();
+  const ids = String(form.get("ids") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .slice(0, BATCH);
+  if (!ids.length) return Response.json({ error: "Choose listings to import." }, { status: 400 });
+
+  const [settings, ctx] = await Promise.all([getSettings(session.shop), shopContext(admin)]);
+  const results: ImportResult[] = [];
+  // One at a time keeps well inside Etsy's and Shopify's rate limits.
+  for (const id of ids) results.push(await importListing(admin, etsy, session.shop, id, settings, ctx));
+  return Response.json({ results });
+};

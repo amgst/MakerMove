@@ -1,0 +1,19 @@
+import type { ActionFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import db from "../db.server";
+
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { shop, topic } = await authenticate.webhook(request);
+
+  console.log(`Received ${topic} webhook for ${shop}`);
+
+  // Webhooks can arrive more than once, so every step must be safe to repeat.
+  // Etsy tokens are removed right away; import history stays until shop/redact.
+  await db.$transaction([
+    db.session.deleteMany({ where: { shop } }),
+    db.etsyConnection.deleteMany({ where: { shop } }),
+    db.etsyOAuthState.deleteMany({ where: { shop } }),
+  ]);
+
+  return new Response();
+};
