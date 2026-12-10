@@ -56,6 +56,11 @@ export default function Privacy() {
               never counted twice, and a 30-day log of what sync did. It does not store buyers’ names, addresses or
               other details from Etsy orders.
             </li>
+            <li>
+              <strong>Etsy reviews.</strong> If you turn on Etsy reviews, the App reads your Etsy shop’s reviews
+              (rating, text, date, photo and language, not reviewers’ names or IDs) and saves them on the linked
+              products in your Shopify store, where your theme can show them. We don’t keep a copy.
+            </li>
           </ul>
           <p>
             Listing content (titles, descriptions, photos, prices, stock) is read from Etsy when you view or import
@@ -69,6 +74,8 @@ export default function Privacy() {
             <li>To show your Etsy listings and create or update the matching products in your Shopify store.</li>
             <li>When you send products to Etsy, to create and update the matching draft listings in your Etsy shop.</li>
             <li>If you turn on automatic sync, to keep linked listings’ details and stock in step between both shops.</li>
+            <li>If you turn on automatic import, to import new Etsy listings into your Shopify store.</li>
+            <li>If you use the Smart Matcher, to compare your Etsy listings’ titles and SKUs with your Shopify products.</li>
             <li>To keep the App secure, fix problems and respond to support requests.</li>
           </ul>
 

@@ -3,6 +3,8 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import type { ImportSettings } from "@prisma/client";
 import prisma from "../db.server";
 import { decodeEntities, money, type EtsyClient, type EtsyInventory, type EtsyListing } from "./etsy.server";
+import { applyPriceRule, fillSkus, makeSku } from "./rules";
+import { stageVideo } from "./media.server";
 
 type Admin = AdminApiContext;
 type UserError = { field: string[] | null; message: string };
@@ -130,14 +132,27 @@ export async function importListing(
       etsy.listing(listingId),
       etsy.inventory(listingId).catch(() => null),
     ]);
-    const adjust = (n: number) => Math.round(n * (1 + settings.priceAdjustment / 100) * 100) / 100;
+    const adjust = (n: number) => applyPriceRule(n, settings.priceAdjustment, settings.priceRounding);
     const { optionNames, variants } = planVariants(listing, inventory, adjust);
     const title = decodeEntities(listing.title).slice(0, 255);
+    if (settings.generateSkus) {
+      const skus = fillSkus(
+        variants.map((v) => v.sku),
+        (i) => makeSku(settings.skuPrefix, title, `etsy-${listingId}`, variants[i].options.map((o) => o.name)),
+      );
+      variants.forEach((v, i) => (v.sku = skus[i]));
+    }
     const tags = [...new Set([...(listing.tags ?? []), settings.extraTag].map((t) => decodeEntities(t || "").trim()).filter(Boolean))];
 
     const previous = await prisma.importedListing.findUnique({
       where: { shop_etsyListingId: { shop, etsyListingId: listingId } },
     });
+    if (previous && previous.origin !== "etsy")
+      throw new Error(
+        previous.origin === "shopify"
+          ? "This listing was sent from Shopify, so its product is already in your store."
+          : "This listing is linked to a Shopify product by the Smart Matcher. Unlink it on the Smart Matcher page to import it as a new product.",
+      );
     const existing = previous ? await existingVariants(admin, previous.shopifyProductId) : null;
     const updating = Boolean(existing);
 
@@ -145,6 +160,7 @@ export async function importListing(
     const weight =
       weightUnit && listing.item_weight ? { weight: { value: listing.item_weight, unit: weightUnit } } : undefined;
     const track = settings.syncInventory && Boolean(ctx.locationId);
+    const video = updating ? null : await etsyVideo(admin, etsy, listingId);
 
     const input = {
       title,
@@ -178,7 +194,8 @@ export async function importListing(
                 originalSource: img.url_fullxfull,
                 contentType: "IMAGE",
                 alt: decodeEntities(img.alt_text || title).slice(0, 512),
-              })),
+              }))
+              .concat(video ? [{ originalSource: video, contentType: "VIDEO", alt: title.slice(0, 512) }] : []),
           }),
     };
 
@@ -232,6 +249,21 @@ export async function importListing(
   } catch (e) {
     console.error(`Import of Etsy listing ${listingId} failed`, e);
     return { listingId, ok: false, error: e instanceof Error ? e.message : "Import failed" };
+  }
+}
+
+/**
+ * The listing's video (Etsy allows one), staged in Shopify for the product's media. A video that can't be
+ * copied is skipped rather than failing the import: the photos and details matter more.
+ */
+async function etsyVideo(admin: Admin, etsy: EtsyClient, listingId: string) {
+  try {
+    const { results } = await etsy.videos(listingId);
+    const video = results.find((v) => (v.video_state ?? "active") === "active" && v.video_url);
+    return video ? await stageVideo(admin, video.video_url, `etsy-${listingId}-${video.video_id}.mp4`) : null;
+  } catch (e) {
+    console.error(`The video of Etsy listing ${listingId} wasn’t copied`, e);
+    return null;
   }
 }
 

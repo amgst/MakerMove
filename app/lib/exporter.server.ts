@@ -3,6 +3,8 @@ import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
 import type { ExportSettings, ImportedListing } from "@prisma/client";
 import prisma from "../db.server";
 import { decodeEntities, EtsyError, type EtsyClient, type EtsyInventoryInput, type ListingForm } from "./etsy.server";
+import { applyPriceRule, fillSkus, makeSku } from "./rules";
+import { downloadVideo, pickVideoSource, type VideoSource } from "./media.server";
 
 /**
  * Shopify product → Etsy draft listing.
@@ -139,6 +141,7 @@ type ShopifyProduct = {
   hasOnlyDefaultVariant: boolean;
   options: { name: string; position: number }[];
   media: { nodes: { image?: { url: string; altText: string | null } | null }[] };
+  videos?: { nodes: { sources?: VideoSource[] }[] };
   variants: { nodes: ShopifyVariant[] };
 };
 
@@ -157,6 +160,11 @@ async function loadProduct(admin: Admin, id: string) {
         media(first: 20, query: "media_type:IMAGE") {
           nodes {
             ... on MediaImage { image { url(transform: { preferredContentType: JPG }) altText } }
+          }
+        }
+        videos: media(first: 5, query: "media_type:VIDEO") {
+          nodes {
+            ... on Video { sources { url mimeType format height fileSize } }
           }
         }
         variants(first: 250) {
@@ -199,8 +207,9 @@ function onProperty(offers: Offer[], props: number[], pick: (o: Offer) => string
 }
 
 export function planInventory(
-  product: Pick<ShopifyProduct, "hasOnlyDefaultVariant" | "options" | "variants">,
-  settings: Pick<ExportSettings, "priceAdjustment" | "untrackedQuantity" | "readinessStateId">,
+  product: Pick<ShopifyProduct, "hasOnlyDefaultVariant" | "options" | "variants"> & Partial<Pick<ShopifyProduct, "id" | "title">>,
+  settings: Pick<ExportSettings, "priceAdjustment" | "untrackedQuantity" | "readinessStateId"> &
+    Partial<Pick<ExportSettings, "priceRounding" | "generateSkus" | "skuPrefix">>,
   /** Updating a listing that exists: a fully sold-out product is sent as sold out instead of refused. */
   { forUpdate = false } = {},
 ) {
@@ -212,7 +221,7 @@ export function planInventory(
       `Etsy listings can vary on at most 2 options, and this product has ${options.length} (${options.join(", ")}). Combine or remove an option in Shopify first.`,
     );
 
-  const adjust = (n: number) => Math.round(n * (1 + settings.priceAdjustment / 100) * 100) / 100;
+  const adjust = (n: number) => applyPriceRule(n, settings.priceAdjustment, settings.priceRounding ?? "none");
   const offers: Offer[] = product.variants.nodes.map((v) => ({
     values: options.map((name) => v.selectedOptions.find((o) => o.name === name)?.value ?? ""),
     sku: (v.sku ?? "").trim(),
@@ -223,6 +232,14 @@ export function planInventory(
     ),
   }));
   if (!offers.length) throw new Error("This product has no variants.");
+  if (settings.generateSkus) {
+    // Generated SKUs go to Etsy only; the Shopify product isn't changed.
+    const skus = fillSkus(
+      offers.map((o) => o.sku),
+      (i) => makeSku(settings.skuPrefix ?? "", product.title ?? "", product.id ?? "", offers[i].values),
+    );
+    offers.forEach((o, i) => (o.sku = skus[i]));
+  }
 
   const cheap = offers.filter((o) => o.price < MIN_PRICE);
   if (cheap.length) throw new Error(`Etsy’s lowest price is ${MIN_PRICE.toFixed(2)}. Raise the price in Shopify first.`);
@@ -361,6 +378,8 @@ export async function exportProduct(
     const link = await prisma.importedListing.findFirst({ where: { shop, shopifyProductId: productId } });
     if (link?.origin === "etsy")
       throw new Error("This product was imported from Etsy, so it’s already on Etsy. Re-import it from the Etsy listings page instead.");
+    if (link?.origin === "matched")
+      throw new Error("This product is linked to an Etsy listing by the Smart Matcher, so it’s already on Etsy. Stock sync keeps them in step.");
 
     // Sent before: update that listing. If it was deleted on Etsy, create a new one.
     if (link) {
@@ -432,6 +451,20 @@ export async function exportProduct(
     if (failedImages)
       warnings.push(`${failedImages} of ${images.length} photos couldn’t be uploaded. Add them in the Etsy listing editor.`);
     if (!images.length) warnings.push("This product has no photos. Etsy needs at least one before you can publish it.");
+
+    // Etsy listings have one video: send the product's first one.
+    const source = product.videos?.nodes.map((n) => pickVideoSource(n.sources ?? [])).find(Boolean);
+    if (source) {
+      try {
+        const blob = await downloadVideo(source.url);
+        await etsy.uploadVideo(listingId, blob, "video.mp4");
+      } catch (e) {
+        console.error(`The video of ${productId} wasn’t uploaded to Etsy listing ${listingId}`, e);
+        warnings.push(
+          `The video couldn’t be uploaded (${e instanceof Error ? e.message : "Etsy error"}). Etsy takes videos of 5 to 15 seconds; add it in the Etsy listing editor.`,
+        );
+      }
+    }
 
     return { productId, ok: true, action: "created", listingId, title: product.title, warnings };
   } catch (e) {

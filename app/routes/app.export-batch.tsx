@@ -41,9 +41,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     after = json.data.products.pageInfo.hasNextPage ? json.data.products.pageInfo.endCursor : null;
   } while (after && ids.length < MAX_ALL);
 
-  // Products imported from Etsy are already there.
+  // Products imported from Etsy, or linked to a listing by the Smart Matcher, are already there.
   const fromEtsy = await prisma.importedListing.findMany({
-    where: { shop: session.shop, origin: "etsy", shopifyProductId: { in: ids } },
+    where: { shop: session.shop, origin: { not: "shopify" }, shopifyProductId: { in: ids } },
     select: { shopifyProductId: true },
   });
   const skip = new Set(fromEtsy.map((r) => r.shopifyProductId));

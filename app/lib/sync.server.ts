@@ -1,4 +1,4 @@
-import type { ExportSettings, ImportedListing } from "@prisma/client";
+import type { ExportSettings, ImportedListing, ImportSettings } from "@prisma/client";
 import prisma from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import {
@@ -11,7 +11,8 @@ import {
   type EtsyTransaction,
 } from "./etsy.server";
 import { updateSentListing, type Admin } from "./exporter.server";
-import { shopContext } from "./importer.server";
+import { importedMap, importListing, shopContext, type ShopContext } from "./importer.server";
+import { REVIEWS_INTERVAL_MS, syncReviews } from "./reviews.server";
 
 /**
  * Automatic sync, run every few minutes by /cron/sync:
@@ -29,6 +30,8 @@ const SALES_INTERVAL_MS = 4 * 60_000; // Etsy limits requests per day, so each s
 const SALES_OVERLAP_S = 15 * 60; // re-read a little of the last window in case an order was created late
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 const MAX_QUANTITY = 999;
+const AUTO_IMPORT_INTERVAL_MS = 15 * 60_000;
+const AUTO_IMPORT_PER_RUN = 5;
 
 // ---------- Queue ----------
 
@@ -248,30 +251,35 @@ export async function pushStock(admin: Admin, etsy: EtsyClient, link: ImportedLi
 
 // ---------- Per-shop context ----------
 
+type ShopAdmin = Awaited<ReturnType<typeof unauthenticated.admin>>["admin"];
+
 type ShopSync = {
   shop: string;
-  admin: Admin;
+  admin: ShopAdmin;
   etsy: EtsyClient;
-  settings: ExportSettings;
+  /** Null when the shop never opened Etsy listing settings (e.g. it only uses auto-import). */
+  settings: ExportSettings | null;
+  ctx: ShopContext;
   locationId: string | null;
   products: Map<string, Promise<Awaited<ReturnType<typeof loadStockVariants>>>>;
 };
 
 async function shopSync(shop: string): Promise<ShopSync | null> {
   const [settings, etsy] = await Promise.all([prisma.exportSettings.findUnique({ where: { shop } }), etsyFor(shop)]);
-  if (!settings || !etsy) return null;
-  let admin: Admin;
+  if (!etsy) return null;
+  let admin: ShopAdmin;
   try {
     admin = (await unauthenticated.admin(shop)).admin;
   } catch {
     return null; // uninstalled, or no offline session
   }
   const ctx = await shopContext(admin);
-  return { shop, admin, etsy, settings, locationId: ctx.locationId, products: new Map() };
+  return { shop, admin, etsy, settings, ctx, locationId: ctx.locationId, products: new Map() };
 }
 
 /** Update the Etsy listing linked to one Shopify product. Returns a message for the activity log, or null. */
 async function syncProduct(c: ShopSync, productId: string) {
+  if (!c.settings) return null;
   const link = await prisma.importedListing.findFirst({ where: { shop: c.shop, shopifyProductId: productId } });
   if (!link) return null;
   const { autoUpdate, syncStock } = c.settings;
@@ -363,7 +371,7 @@ async function applySale(c: ShopSync, t: EtsyTransaction) {
 
 /** Apply Etsy order lines created since the last check to Shopify stock. */
 async function pollSales(c: ShopSync, now = new Date()) {
-  if (!c.settings.syncStock) return 0;
+  if (!c.settings?.syncStock) return 0;
   if (!c.etsy.canReadOrders) {
     await logProblemOnce(c.shop, "Stock sync can’t see Etsy sales yet. Allow MakerMove to see Etsy orders in Etsy listing settings.");
     return 0;
@@ -411,6 +419,42 @@ async function pollSales(c: ShopSync, now = new Date()) {
   return lines;
 }
 
+// ---------- New Etsy listings → Shopify ----------
+
+/** When a listing appeared on Etsy (unix seconds). */
+const listedAt = (l: { original_creation_timestamp?: number; created_timestamp?: number }) =>
+  l.created_timestamp ?? l.original_creation_timestamp ?? 0;
+
+/**
+ * Import active Etsy listings created since auto-import was turned on that aren't linked to a product yet.
+ * Listings sent from Shopify are linked, so they never come back as duplicates.
+ */
+async function autoImport(c: ShopSync, settings: ImportSettings, now = new Date()) {
+  const checked = settings.autoImportCheckedAt;
+  if (checked && now.getTime() - checked.getTime() < AUTO_IMPORT_INTERVAL_MS) return 0;
+  const since = Math.floor((settings.autoImportSince ?? now).getTime() / 1000);
+
+  const page = await c.etsy.listings("active", 25, 0); // newest first
+  const fresh = page.results.filter((l) => listedAt(l) >= since);
+  const linked = await importedMap(c.shop, fresh.map((l) => String(l.listing_id)));
+  const todo = fresh.filter((l) => !linked[String(l.listing_id)]).reverse(); // oldest first
+
+  let imported = 0;
+  for (const l of todo.slice(0, AUTO_IMPORT_PER_RUN)) {
+    const result = await importListing(c.admin, c.etsy, c.shop, String(l.listing_id), settings, c.ctx);
+    if (result.ok) {
+      imported++;
+      await logEvent(c.shop, true, `New Etsy listing imported: ${result.title}.`);
+    } else {
+      await logProblemOnce(c.shop, `Couldn’t import the new Etsy listing ${decodeEntities(l.title)}: ${result.error}`);
+    }
+  }
+  // More waiting than one run takes: look again next run instead of in 15 minutes.
+  if (todo.length <= AUTO_IMPORT_PER_RUN)
+    await prisma.importSettings.update({ where: { shop: c.shop }, data: { autoImportCheckedAt: now } });
+  return imported;
+}
+
 // ---------- The scheduled run ----------
 
 const errorText = (e: unknown) =>
@@ -428,7 +472,7 @@ export async function runSync({ budgetMs = 50_000 } = {}) {
     if (!contexts.has(shop)) contexts.set(shop, shopSync(shop));
     return contexts.get(shop)!;
   };
-  const summary = { shopsChecked: 0, orderLines: 0, listingsUpdated: 0, errors: 0 };
+  const summary = { shopsChecked: 0, orderLines: 0, listingsUpdated: 0, listingsImported: 0, reviewProducts: 0, errors: 0 };
 
   // 1. Etsy sales first, so stock sent to Etsy below already includes them.
   const shops = await prisma.exportSettings.findMany({ where: { syncStock: true }, select: { shop: true } });
@@ -480,7 +524,44 @@ export async function runSync({ budgetMs = 50_000 } = {}) {
     }
   }
 
-  // 3. Housekeeping.
+  // 3. New Etsy listings, for shops with auto-import on.
+  const autoShops = await prisma.importSettings.findMany({ where: { autoImport: true } });
+  for (const settings of autoShops) {
+    if (left() < 25_000) break;
+    try {
+      const c = await ctxFor(settings.shop);
+      if (c) summary.listingsImported += await autoImport(c, settings);
+    } catch (e) {
+      summary.errors++;
+      console.error(`Auto-import for ${settings.shop} failed`, e);
+      await logProblemOnce(settings.shop, `Couldn’t check Etsy for new listings: ${errorText(e)}`);
+    }
+  }
+
+  // 4. Etsy reviews, every few hours.
+  const reviewShops = await prisma.importSettings.findMany({
+    where: {
+      importReviews: true,
+      OR: [{ reviewsSyncedAt: null }, { reviewsSyncedAt: { lt: new Date(Date.now() - REVIEWS_INTERVAL_MS) } }],
+    },
+  });
+  for (const settings of reviewShops) {
+    if (left() < 20_000) break;
+    try {
+      const c = await ctxFor(settings.shop);
+      if (!c) continue;
+      const r = await syncReviews(c.admin, c.etsy, settings.shop, settings.reviewStars);
+      summary.reviewProducts += r.products;
+    } catch (e) {
+      summary.errors++;
+      console.error(`Copying Etsy reviews for ${settings.shop} failed`, e);
+      // Don't retry every run: wait for the next interval.
+      await prisma.importSettings.update({ where: { shop: settings.shop }, data: { reviewsSyncedAt: new Date() } });
+      await logProblemOnce(settings.shop, `Couldn’t copy Etsy reviews: ${errorText(e)}`);
+    }
+  }
+
+  // 5. Housekeeping.
   const cutoff = new Date(Date.now() - RETENTION_MS);
   await prisma.etsySale.deleteMany({ where: { createdAt: { lt: cutoff } } });
   await prisma.syncEvent.deleteMany({ where: { createdAt: { lt: cutoff } } });

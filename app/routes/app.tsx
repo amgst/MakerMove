@@ -22,6 +22,7 @@ export default function App() {
             (supported by App Bridge, but missing from @shopify/polaris-types 1.0.1). */}
         <s-link href="/app" {...({ rel: "home" } as object)}>Home</s-link>
         <s-link href="/app/export">Send to Etsy</s-link>
+        <s-link href="/app/match">Smart Matcher</s-link>
         <s-link href="/app/settings">Import settings</s-link>
         <s-link href="/app/export-settings">Etsy listing settings</s-link>
         <s-link href="/app/help">Help</s-link>

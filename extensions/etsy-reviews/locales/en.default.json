@@ -1,0 +1,11 @@
+{
+  "etsy_reviews": {
+    "rating": "Rated {{ rating }} out of 5",
+    "count": {
+      "one": "{{ count }} review",
+      "other": "{{ count }} reviews"
+    },
+    "verified": "Etsy purchase",
+    "photo_alt": "Photo from the buyer"
+  }
+}

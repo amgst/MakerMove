@@ -180,7 +180,7 @@ export default function SendToEtsy() {
   const rows = data.rows ?? [];
   const sending = progress !== null;
   const ready = connection.canWrite && !connection.missing && Boolean(category);
-  const sendable = rows.filter((r) => r.link?.origin !== "etsy");
+  const sendable = rows.filter((r) => !r.link || r.link.origin === "shopify");
   const allSelected = sendable.length > 0 && selected.length === sendable.length;
   const shopCurrency = rows[0]?.currency;
   const currencyMismatch = connection.etsyCurrency && shopCurrency && connection.etsyCurrency !== shopCurrency;
@@ -366,7 +366,7 @@ export default function SendToEtsy() {
                   <s-table-cell>
                     <s-checkbox
                       accessibilityLabel={`Select ${r.title}`}
-                      disabled={r.link?.origin === "etsy"}
+                      disabled={Boolean(r.link && r.link.origin !== "shopify")}
                       checked={selected.includes(r.id)}
                       onChange={(e: Event) => {
                         const on = (e.currentTarget as HTMLInputElement).checked;
@@ -395,6 +395,10 @@ export default function SendToEtsy() {
                   <s-table-cell>
                     {r.link?.origin === "etsy" ? (
                       <s-badge tone="info">Imported from Etsy</s-badge>
+                    ) : r.link?.origin === "matched" ? (
+                      <s-link href={etsyEditUrl(r.link.listingId)} target="_blank">
+                        <s-badge tone="info">Linked to Etsy</s-badge>
+                      </s-link>
                     ) : r.link ? (
                       <s-link href={etsyEditUrl(r.link.listingId)} target="_blank">
                         <s-badge tone="success">On Etsy</s-badge>

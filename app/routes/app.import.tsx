@@ -25,8 +25,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const filter = LISTING_FILTERS.includes(param) ? param : "all";
   try {
     const ids = await allListingIds(etsy, filter);
+    // Listings sent from Shopify, or linked to a product by the Smart Matcher, already have their Shopify product.
     const fromShopify = await prisma.importedListing.findMany({
-      where: { shop: session.shop, origin: "shopify", etsyListingId: { in: ids } },
+      where: { shop: session.shop, origin: { not: "etsy" }, etsyListingId: { in: ids } },
       select: { etsyListingId: true },
     });
     const skip = new Set(fromShopify.map((r) => r.etsyListingId));

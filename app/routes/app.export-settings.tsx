@@ -18,6 +18,8 @@ import { getExportSettings } from "../lib/exporter.server";
 import { recentEvents } from "../lib/sync.server";
 import { WHEN_MADE, WHO_MADE } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
+import { RulesFields, type Rules } from "../components/RulesFields";
+import { parseRules } from "../lib/rules";
 
 const SHIPPING_PROFILES_URL = "https://www.etsy.com/your/shops/me/tools/shipping-profiles";
 const SHOP_MANAGER_URL = "https://www.etsy.com/your/shops/me";
@@ -127,6 +129,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     untrackedQuantity: qty,
     autoUpdate: form.get("autoUpdate") === "true",
     syncStock: form.get("syncStock") === "true",
+    ...parseRules(form),
   };
   const previous = await getExportSettings(session.shop);
   // Turning stock sync on starts from now: earlier Etsy sales are already reflected in both shops.
@@ -157,6 +160,11 @@ export default function ExportSettingsPage() {
   const [untrackedQuantity, setUntrackedQuantity] = useState(String(settings.untrackedQuantity));
   const [autoUpdate, setAutoUpdate] = useState(settings.autoUpdate);
   const [syncStock, setSyncStock] = useState(settings.syncStock);
+  const [rules, setRules] = useState<Rules>({
+    priceRounding: settings.priceRounding,
+    generateSkus: settings.generateSkus,
+    skuPrefix: settings.skuPrefix,
+  });
   const allow = useFetcher<typeof action>();
 
   useEffect(() => {
@@ -201,6 +209,9 @@ export default function ExportSettingsPage() {
         untrackedQuantity,
         autoUpdate: String(autoUpdate),
         syncStock: String(syncStock),
+        priceRounding: rules.priceRounding,
+        generateSkus: String(rules.generateSkus),
+        skuPrefix: rules.skuPrefix,
       },
       { method: "post" },
     );
@@ -345,6 +356,13 @@ export default function ExportSettingsPage() {
             />
           </s-grid>
         </s-query-container>
+        <s-box paddingBlockStart="base">
+          <RulesFields
+            rules={rules}
+            onChange={setRules}
+            skuDetails="The SKUs are used on Etsy only; your Shopify products aren’t changed."
+          />
+        </s-box>
       </s-section>
 
       <s-section heading="Automatic sync">

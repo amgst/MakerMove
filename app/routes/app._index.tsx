@@ -255,7 +255,9 @@ export default function Index() {
   const { connection, listings } = data;
   const count = listings?.count ?? 0;
   const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
-  const allSelected = rows.length > 0 && selected.length === rows.length;
+  // Listings sent from Shopify or linked by the Smart Matcher already have their product; importing would overwrite it.
+  const importable = rows.filter((r) => !r.origin || r.origin === "etsy");
+  const allSelected = importable.length > 0 && selected.length === importable.length;
   const currencyMismatch =
     connection.etsyCurrency && connection.shopCurrency && connection.etsyCurrency !== connection.shopCurrency;
 
@@ -353,7 +355,7 @@ export default function Index() {
                   checked={allSelected}
                   indeterminate={selected.length > 0 && !allSelected}
                   onChange={(e: Event) =>
-                    setSelected((e.currentTarget as HTMLInputElement).checked ? rows.map((r) => r.id) : [])
+                    setSelected((e.currentTarget as HTMLInputElement).checked ? importable.map((r) => r.id) : [])
                   }
                 />
               </s-table-header>
@@ -368,6 +370,7 @@ export default function Index() {
                   <s-table-cell>
                     <s-checkbox
                       accessibilityLabel={`Select ${r.title}`}
+                      disabled={Boolean(r.origin && r.origin !== "etsy")}
                       checked={selected.includes(r.id)}
                       onChange={(e: Event) => {
                         const on = (e.currentTarget as HTMLInputElement).checked;
@@ -397,7 +400,7 @@ export default function Index() {
                   <s-table-cell>
                     {r.productId ? (
                       <s-link href={`shopify://admin/products/${numericId(r.productId)}`} target="_blank">
-                        <s-badge tone="success">{r.origin === "shopify" ? "From Shopify" : "Imported"}</s-badge>
+                        <s-badge tone="success">{r.origin === "shopify" ? "From Shopify" : r.origin === "matched" ? "Linked" : "Imported"}</s-badge>
                       </s-link>
                     ) : (
                       <s-badge tone="neutral">Not imported</s-badge>

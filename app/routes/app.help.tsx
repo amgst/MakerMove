@@ -12,7 +12,23 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 const FAQ = [
   {
     q: "What does MakerMove copy from Etsy?",
-    a: "The title, description, photos (up to 20), tags, weight, SKUs, and every variation with its own price and quantity. Etsy’s shipping profiles, reviews and sales history stay on Etsy.",
+    a: "The title, description, photos (up to 20), the listing video, tags, weight, SKUs, and every variation with its own price and quantity. Etsy reviews can be shown on your products too (see below). Etsy’s shipping profiles and sales history stay on Etsy.",
+  },
+  {
+    q: "I already sell the same items on both. Do I have to import them?",
+    a: "No. Open Smart Matcher and select Find matches. It pairs each Etsy listing with the Shopify product that has the same SKU or title, and suggests similar titles for you to check. Linked items aren’t copied or changed, but get stock sync and Etsy reviews. You can unlink them on the same page.",
+  },
+  {
+    q: "Can new Etsy listings come to Shopify automatically?",
+    a: "Yes. Turn on “Import new Etsy listings automatically” in Import settings. Active listings you create on Etsy from then on are imported within about 15 minutes, with your import settings. Listings you sent from Shopify aren’t imported back.",
+  },
+  {
+    q: "How do Etsy reviews appear on my store?",
+    a: "Turn on “Show Etsy reviews on your Shopify products” in Import settings, then select “Add the reviews block to your theme” and save the theme. Reviews of imported, sent and linked listings are copied every 6 hours, or straight away with “Copy reviews now”. With star ratings on, MakerMove also fills Shopify’s standard rating fields, which many themes show as stars. Reviewers’ names aren’t copied.",
+  },
+  {
+    q: "Can prices end in .99, and can MakerMove create SKUs?",
+    a: "Yes. In Import settings and in Etsy listing settings you can round prices up to end in .99 or .95 or to a whole number, after the price adjustment. You can also have SKUs created for variants that have none, with an optional prefix. When sending to Etsy, generated SKUs are used on Etsy only.",
   },
   {
     q: "Does MakerMove change my Etsy shop?",
@@ -36,11 +52,11 @@ const FAQ = [
   },
   {
     q: "Why was a product skipped when sending to Etsy?",
-    a: "Etsy allows at most 2 options per listing (for example Size and Color), needs at least one item in stock, and has a minimum price. The results list says which rule a product didn’t meet. Products imported from Etsy are already on Etsy, so they can’t be sent back.",
+    a: "Etsy allows at most 2 options per listing (for example Size and Color), needs at least one item in stock, and has a minimum price. The results list says which rule a product didn’t meet. Products imported from Etsy, or linked by the Smart Matcher, are already on Etsy, so they can’t be sent again.",
   },
   {
     q: "What happens if I import a listing again?",
-    a: "Its Shopify product is updated with the latest title, description, tags, prices, variations and stock from Etsy. Images are only copied the first time, so they aren’t duplicated. If you deleted the product in Shopify, a new one is created.",
+    a: "Its Shopify product is updated with the latest title, description, tags, prices, variations and stock from Etsy. Photos and the video are only copied the first time, so they aren’t duplicated. If you deleted the product in Shopify, a new one is created.",
   },
   {
     q: "My Etsy shop uses a different currency.",

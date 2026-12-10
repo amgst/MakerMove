@@ -245,6 +245,12 @@ export async function etsyFor(shop: string) {
 
     inventory: (id: string) => get<EtsyInventory>(`/listings/${id}/inventory`),
 
+    videos: (id: string) => get<{ count: number; results: EtsyVideo[] }>(`/listings/${id}/videos`),
+
+    /** The shop's buyer reviews, newest first. */
+    reviews: (limit: number, offset: number) =>
+      get<{ count: number; results: EtsyReview[] }>(`${shopPath}/reviews`, { limit, offset }),
+
     /** Orders created since `minCreated` (unix seconds), oldest first. Needs transactions_r. */
     receipts: (minCreated: number, limit: number, offset: number) =>
       get<{ count: number; results: EtsyReceipt[] }>(`${shopPath}/receipts`, {
@@ -276,6 +282,12 @@ export async function etsyFor(shop: string) {
       form.set("rank", String(rank));
       if (altText) form.set("alt_text", altText.slice(0, 500));
       return send<EtsyImage>(`${shopPath}/listings/${id}/images`, { method: "POST", body: { multipart: form } });
+    },
+    uploadVideo: (id: string, video: Blob, name: string) => {
+      const form = new FormData();
+      form.set("video", video, name);
+      form.set("name", name);
+      return send<EtsyVideo>(`${shopPath}/listings/${id}/videos`, { method: "POST", body: { multipart: form } });
     },
   };
 }
@@ -430,6 +442,25 @@ export type EtsyListing = {
   item_weight_unit?: string | null;
   who_made?: string;
   images?: EtsyImage[];
+  created_timestamp?: number;
+  original_creation_timestamp?: number;
+};
+
+export type EtsyVideo = {
+  video_id: number;
+  video_url: string;
+  thumbnail_url?: string;
+  video_state?: string; // active | inactive | deleted | flagged
+};
+
+export type EtsyReview = {
+  listing_id: number;
+  transaction_id?: number;
+  rating: number;
+  review: string | null;
+  language?: string;
+  image_url_fullxfull?: string | null;
+  created_timestamp: number;
 };
 
 export type EtsyShippingProfile = { shipping_profile_id: number; title: string };

@@ -71,6 +71,20 @@ model ImportSettings {
   priceAdjustment Float    @default(0) // percent, e.g. 10 = +10%
   extraTag        String   @default("etsy-import")
   vendor          String   @default("")
+  /// Price rounding after the adjustment: none | 99 | 95 | 00 (see app/lib/rules.ts).
+  priceRounding   String   @default("none")
+  /// Give variants without a SKU a generated one.
+  generateSkus    Boolean  @default(false)
+  skuPrefix       String   @default("")
+  /// Import new active Etsy listings automatically (those created after autoImportSince).
+  autoImport          Boolean   @default(false)
+  autoImportSince     DateTime?
+  autoImportCheckedAt DateTime?
+  /// Copy Etsy reviews onto linked Shopify products (metafields shown by the theme block).
+  importReviews       Boolean   @default(false)
+  /// Also fill Shopify's standard reviews.rating / reviews.rating_count, which many themes show as stars.
+  reviewStars         Boolean   @default(true)
+  reviewsSyncedAt     DateTime?
   updatedAt       DateTime @updatedAt
 }
 
@@ -82,7 +96,7 @@ model ImportedListing {
   etsyListingId    String
   shopifyProductId String
   title            String
-  origin           String   @default("etsy") // etsy | shopify
+  origin           String   @default("etsy") // etsy (imported) | shopify (sent) | matched (linked by Smart Matcher)
   /// Fingerprint of what was last sent to Etsy (text, prices, SKUs; not stock), so automatic
   /// updates only rewrite the listing when its content changed.
   contentHash      String?
@@ -107,6 +121,9 @@ model ExportSettings {
   returnPolicyId    String?
   priceAdjustment   Float    @default(0) // percent, e.g. 10 = +10%
   untrackedQuantity Int      @default(1) // Etsy quantity for products that don't track stock
+  priceRounding     String   @default("none") // none | 99 | 95 | 00
+  generateSkus      Boolean  @default(false)
+  skuPrefix         String   @default("")
   /// Update linked Etsy listings when products sent from Shopify change.
   autoUpdate        Boolean  @default(false)
   /// Two-way stock: Shopify stock changes go to Etsy; Etsy sales lower Shopify stock.

@@ -15,6 +15,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     db.etsyOAuthState.deleteMany({ where: { shop } }),
     db.syncJob.deleteMany({ where: { shop } }),
     db.exportSettings.updateMany({ where: { shop }, data: { autoUpdate: false, syncStock: false } }),
+    db.importSettings.updateMany({ where: { shop }, data: { autoImport: false, importReviews: false } }),
   ]);
 
   return new Response();
