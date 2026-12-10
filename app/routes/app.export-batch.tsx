@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import { etsyFor } from "../lib/etsy.server";
-import { exportProduct, getExportSettings, missingSettings, type ExportResult } from "../lib/exporter.server";
+import { exportProduct, getExportSettings, missingText, type ExportResult } from "../lib/exporter.server";
 
 /**
  * Resource route used by the "Send to Etsy" page (App Bridge adds the session token to these fetches).
@@ -58,9 +58,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return Response.json({ error: "Allow MakerMove to create Etsy listings first." }, { status: 403 });
 
   const settings = await getExportSettings(session.shop);
-  const missing = missingSettings(settings);
-  if (missing.length)
-    return Response.json({ error: `Choose ${missing.join(" and ")} in Etsy listing settings first.` }, { status: 400 });
+  const missing = missingText(settings);
+  if (missing) return Response.json({ error: `Choose ${missing} in Etsy listing settings first.` }, { status: 400 });
 
   const form = await request.formData();
   const ids = String(form.get("ids") || "")

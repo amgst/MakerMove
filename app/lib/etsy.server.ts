@@ -347,11 +347,19 @@ export type EtsyReturnPolicy = {
   return_deadline: number | null;
 };
 
+/**
+ * A processing profile ("readiness state definition"). Etsy's reference and its migration guide name the
+ * processing-time fields differently (…_days vs …_time with a unit), so both are accepted.
+ */
 export type EtsyProcessingProfile = {
   readiness_state_id: number;
+  readiness_state_definition_id?: number;
   readiness_state: "ready_to_ship" | "made_to_order";
   min_processing_days?: number;
   max_processing_days?: number;
+  min_processing_time?: number;
+  max_processing_time?: number;
+  processing_time_unit?: string;
   processing_days_display_label?: string;
 };
 

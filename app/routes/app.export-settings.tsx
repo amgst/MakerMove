@@ -17,6 +17,7 @@ import { WHEN_MADE, WHO_MADE } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
 
 const SHIPPING_PROFILES_URL = "https://www.etsy.com/your/shops/me/tools/shipping-profiles";
+const SHOP_MANAGER_URL = "https://www.etsy.com/your/shops/me";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -44,20 +45,31 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     connected: true as const,
     etsyCurrency: etsy.connection.etsyCurrency,
     shipping: { error: shipping.error, items: shipping.items.map((p) => ({ id: String(p.shipping_profile_id), label: p.title })) },
-    processing: {
-      error: processing.error,
-      items: processing.items.map((p) => ({ id: String(p.readiness_state_id), label: processingLabel(p) })),
-    },
+    processing: processingOptions(processing),
     returns: { error: returns.error, items: returns.items.map((p) => ({ id: String(p.return_policy_id), label: returnLabel(p) })) },
   };
 };
 
+function processingOptions({ items, error }: { items: EtsyProcessingProfile[]; error: string | null }) {
+  const options = items.flatMap((p) => {
+    const id = p.readiness_state_id ?? p.readiness_state_definition_id;
+    return id ? [{ id: String(id), label: processingLabel(p) }] : [];
+  });
+  if (items.length && !options.length) {
+    console.error("Etsy processing profiles have no recognised id field:", Object.keys(items[0]));
+    return { items: options, error: "Etsy returned your processing profiles in a form MakerMove doesn’t recognise. Contact support." };
+  }
+  return { items: options, error };
+}
+
 function processingLabel(p: EtsyProcessingProfile) {
-  if (p.processing_days_display_label) return p.processing_days_display_label;
   const kind = p.readiness_state === "made_to_order" ? "Made to order" : "Ready to ship";
-  const { min_processing_days: min, max_processing_days: max } = p;
+  if (p.processing_days_display_label) return `${kind}: ${p.processing_days_display_label}`;
+  const min = p.min_processing_days ?? p.min_processing_time;
+  const max = p.max_processing_days ?? p.max_processing_time;
   if (min == null || max == null) return kind;
-  return `${kind}, ${min === max ? min : `${min}–${max}`} days`;
+  const unit = p.min_processing_days == null && p.processing_time_unit === "weeks" ? "weeks" : "days";
+  return `${kind}, ${min === max ? min : `${min}–${max}`} ${unit}`;
 }
 
 function returnLabel(p: EtsyReturnPolicy) {
@@ -228,21 +240,30 @@ export default function ExportSettingsPage() {
 
           {processing.error ? (
             <s-banner tone="critical">{processing.error}</s-banner>
+          ) : processing.items.length === 0 ? (
+            <s-banner tone="warning" heading="No processing profiles on Etsy">
+              <s-paragraph>
+                Etsy needs a processing profile (how long you take to make or ship an item) for every physical listing.
+                Create one in Etsy Shop Manager, then reload this page.
+              </s-paragraph>
+              <s-button slot="secondary-actions" href={SHOP_MANAGER_URL} target="_blank">
+                Open Etsy Shop Manager
+              </s-button>
+            </s-banner>
           ) : (
-            processing.items.length > 0 && (
-              <s-select
-                label="Processing time"
-                value={processingValue}
-                onChange={(e: Event) => setReadinessStateId(value(e))}
-              >
-                {!processingValue && <s-option value="">Choose a processing profile</s-option>}
-                {processing.items.map((p) => (
-                  <s-option key={p.id} value={p.id}>
-                    {p.label}
-                  </s-option>
-                ))}
-              </s-select>
-            )
+            <s-select
+              label="Processing profile"
+              details="How long you take to make or ship an item. Etsy requires one for every physical listing."
+              value={processingValue}
+              onChange={(e: Event) => setReadinessStateId(value(e))}
+            >
+              {!processingValue && <s-option value="">Choose a processing profile</s-option>}
+              {processing.items.map((p) => (
+                <s-option key={p.id} value={p.id}>
+                  {p.label}
+                </s-option>
+              ))}
+            </s-select>
           )}
 
           {returns.error ? (

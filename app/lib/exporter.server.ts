@@ -36,13 +36,20 @@ export async function getExportSettings(shop: string): Promise<ExportSettings> {
   );
 }
 
-/** What is still missing before listings can be created, in the merchant's words. */
+/** What is still missing before listings can be created, in the merchant's words. Etsy requires all three. */
 export function missingSettings(s: ExportSettings) {
   const missing: string[] = [];
   if (!s.taxonomyId) missing.push("an Etsy category");
   if (!s.shippingProfileId) missing.push("a shipping profile");
+  if (!s.readinessStateId) missing.push("a processing profile");
   return missing;
 }
+
+const listOf = (items: string[]) =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+
+/** "an Etsy category, a shipping profile and a processing profile" */
+export const missingText = (s: ExportSettings) => listOf(missingSettings(s));
 
 // ---------- Text clean-up for Etsy's rules ----------
 

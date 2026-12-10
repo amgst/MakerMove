@@ -5,7 +5,7 @@ import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import { beginConnect, etsyConfigured, etsyFor } from "../lib/etsy.server";
-import { getExportSettings, linkedListings, missingSettings, type ExportResult } from "../lib/exporter.server";
+import { getExportSettings, linkedListings, missingText, type ExportResult } from "../lib/exporter.server";
 import { etsyEditUrl } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
 
@@ -57,7 +57,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     shopName: etsy.connection.etsyShopName,
     etsyCurrency: etsy.connection.etsyCurrency,
     canWrite: etsy.canWrite,
-    missing: missingSettings(settings),
+    missing: missingText(settings),
     defaultCategory: settings.taxonomyId
       ? { id: settings.taxonomyId, path: settings.taxonomyPath || `Category ${settings.taxonomyId}` }
       : null,
@@ -179,7 +179,7 @@ export default function SendToEtsy() {
   const { connection } = data;
   const rows = data.rows ?? [];
   const sending = progress !== null;
-  const ready = connection.canWrite && !connection.missing.length && Boolean(category);
+  const ready = connection.canWrite && !connection.missing && Boolean(category);
   const sendable = rows.filter((r) => r.link?.origin !== "etsy");
   const allSelected = sendable.length > 0 && selected.length === sendable.length;
   const shopCurrency = rows[0]?.currency;
@@ -264,9 +264,9 @@ export default function SendToEtsy() {
         Etsy listing settings
       </s-button>
 
-      {connection.missing.length > 0 && (
+      {connection.missing && (
         <s-banner tone="warning" heading="Finish your Etsy listing settings">
-          <s-paragraph>Etsy needs {connection.missing.join(" and ")} for every listing. Choose them before sending products.</s-paragraph>
+          <s-paragraph>Etsy needs {connection.missing} for every listing. Choose them before sending products.</s-paragraph>
           <s-button slot="secondary-actions" href="/app/export-settings">
             Open Etsy listing settings
           </s-button>
