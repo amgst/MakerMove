@@ -142,7 +142,12 @@ export default function Index() {
   const navigation = useNavigation();
   const revalidator = useRevalidator();
   const connect = useFetcher<typeof action>();
-  const [selected, setSelected] = useState<string[]>([]);
+  // Selection belongs to one page of one status, so it clears when either changes.
+  const pageKey = `${data.state}|${data.page}`;
+  const [selection, setSelection] = useState<{ key: string; ids: string[] }>({ key: pageKey, ids: [] });
+  const selected = selection.key === pageKey ? selection.ids : [];
+  const setSelected = (next: string[] | ((ids: string[]) => string[])) =>
+    setSelection({ key: pageKey, ids: typeof next === "function" ? next(selected) : next });
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<ImportResult[]>([]);
   const [importError, setImportError] = useState("");
@@ -151,8 +156,6 @@ export default function Index() {
     // Etsy's sign-in page can't open inside the Shopify admin frame, so leave it for the top window.
     if (connect.data?.url) window.open(connect.data.url, "_top");
   }, [connect.data]);
-
-  useEffect(() => setSelected([]), [data.state, data.page]);
 
   const rows = data.listings?.rows ?? [];
   const importing = progress !== null;

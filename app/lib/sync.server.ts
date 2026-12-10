@@ -384,7 +384,24 @@ async function pollSales(c: ShopSync, now = new Date()) {
       // A cancelled order gives its stock back on Etsy, so it doesn't lower Shopify stock.
       if (/cancel/i.test(receipt.status ?? "")) continue;
       for (const t of receipt.transactions ?? []) {
-        await applySale(c, t);
+        try {
+          await applySale(c, t);
+        } catch (e) {
+          // One sale that can't be applied (e.g. the item isn't stocked at the primary location) mustn't
+          // hold up the others: tell the merchant, record it, and move on. Etsy sign-in problems stop the run.
+          if (e instanceof EtsyError) throw e;
+          console.error(`Applying Etsy order line ${t.transaction_id} for ${c.shop} failed`, e);
+          await logEvent(
+            c.shop,
+            false,
+            `An Etsy sale (order line ${t.transaction_id}) couldn’t lower Shopify stock: ${errorText(e)} Adjust that stock in Shopify yourself.`,
+          );
+          await prisma.etsySale.upsert({
+            where: { shop_transactionId: { shop: c.shop, transactionId: String(t.transaction_id) } },
+            create: { shop: c.shop, transactionId: String(t.transaction_id), result: "failed" },
+            update: { result: "failed" },
+          });
+        }
         lines++;
       }
     }

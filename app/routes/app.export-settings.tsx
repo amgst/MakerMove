@@ -22,6 +22,10 @@ import { CategoryPicker, type Category } from "../components/CategoryPicker";
 const SHIPPING_PROFILES_URL = "https://www.etsy.com/your/shops/me/tools/shipping-profiles";
 const SHOP_MANAGER_URL = "https://www.etsy.com/your/shops/me";
 
+// Side by side when there's room, stacked on narrow screens.
+const TWO_COLUMNS = "@container (inline-size > 500px) 1fr 1fr, 1fr";
+const THREE_COLUMNS = "@container (inline-size > 700px) 1fr 1fr 1fr, @container (inline-size > 500px) 1fr 1fr, 1fr";
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const etsy = await etsyFor(session.shop);
@@ -210,157 +214,158 @@ export default function ExportSettingsPage() {
       {save.data?.error && <s-banner tone="critical">{save.data.error}</s-banner>}
       {allow.data?.error && <s-banner tone="critical">{allow.data.error}</s-banner>}
 
-      <s-section heading="About your items">
+      <s-section heading="Listing details">
         <s-stack direction="block" gap="base">
-          <s-paragraph>
-            Etsy asks these questions for every listing. They apply to every product you send, and you can change them
-            per listing on Etsy before publishing.
-          </s-paragraph>
-          <s-select label="Who made them?" value={whoMade} onChange={(e: Event) => setWhoMade(value(e))}>
-            {WHO_MADE.map((o) => (
-              <s-option key={o.value} value={o.value}>
-                {o.label}
-              </s-option>
-            ))}
-          </s-select>
-          <s-select label="When were they made?" value={whenMade} onChange={(e: Event) => setWhenMade(value(e))}>
-            {WHEN_MADE.map((o) => (
-              <s-option key={o.value} value={o.value}>
-                {o.label}
-              </s-option>
-            ))}
-          </s-select>
+          <s-query-container>
+            <s-grid gridTemplateColumns={TWO_COLUMNS} gap="base">
+              <s-select label="Who made them?" value={whoMade} onChange={(e: Event) => setWhoMade(value(e))}>
+                {WHO_MADE.map((o) => (
+                  <s-option key={o.value} value={o.value}>
+                    {o.label}
+                  </s-option>
+                ))}
+              </s-select>
+              <s-select label="When were they made?" value={whenMade} onChange={(e: Event) => setWhenMade(value(e))}>
+                {WHEN_MADE.map((o) => (
+                  <s-option key={o.value} value={o.value}>
+                    {o.label}
+                  </s-option>
+                ))}
+              </s-select>
+            </s-grid>
+          </s-query-container>
           <s-checkbox
-            label="These are craft supplies or tools"
-            details="Leave this off for finished products."
+            label="These are craft supplies or tools, not finished products"
             checked={isSupply}
             onChange={(e: Event) => setIsSupply(checked(e))}
           />
+          <s-divider />
+          <CategoryPicker
+            value={category}
+            onChange={setCategory}
+            label="Default Etsy category"
+            details="You can pick another category each time you send products."
+            columns={2}
+          />
+          <s-text color="subdued">These apply to every product you send. You can change any listing on Etsy before publishing it.</s-text>
         </s-stack>
-      </s-section>
-
-      <s-section heading="Category">
-        <CategoryPicker
-          value={category}
-          onChange={setCategory}
-          label="Default Etsy category"
-          details="Used unless you choose another category when you send products."
-        />
       </s-section>
 
       <s-section heading="Shipping and processing">
         <s-stack direction="block" gap="base">
-          {shipping.error ? (
-            <s-banner tone="critical">{shipping.error}</s-banner>
-          ) : shipping.items.length === 0 ? (
+          {shipping.error && <s-banner tone="critical">{shipping.error}</s-banner>}
+          {!shipping.error && shipping.items.length === 0 && (
             <s-banner tone="warning" heading="No shipping profiles on Etsy">
-              <s-paragraph>Etsy needs a shipping profile for every physical listing. Create one on Etsy, then reload this page.</s-paragraph>
+              <s-paragraph>Etsy needs one for every physical listing. Create one on Etsy, then reload this page.</s-paragraph>
               <s-button slot="secondary-actions" href={SHIPPING_PROFILES_URL} target="_blank">
                 Open Etsy shipping settings
               </s-button>
             </s-banner>
-          ) : (
-            <s-select label="Shipping profile" value={shippingValue} onChange={(e: Event) => setShippingProfileId(value(e))}>
-              {!shippingValue && <s-option value="">Choose a shipping profile</s-option>}
-              {shipping.items.map((p) => (
-                <s-option key={p.id} value={p.id}>
-                  {p.label}
-                </s-option>
-              ))}
-            </s-select>
           )}
-
-          {processing.error ? (
-            <s-banner tone="critical">{processing.error}</s-banner>
-          ) : processing.items.length === 0 ? (
+          {processing.error && <s-banner tone="critical">{processing.error}</s-banner>}
+          {!processing.error && processing.items.length === 0 && (
             <s-banner tone="warning" heading="No processing profiles on Etsy">
               <s-paragraph>
-                Etsy needs a processing profile (how long you take to make or ship an item) for every physical listing.
-                Create one in Etsy Shop Manager, then reload this page.
+                Etsy needs one (how long you take to make or ship an item) for every physical listing. Create one in Etsy
+                Shop Manager, then reload this page.
               </s-paragraph>
               <s-button slot="secondary-actions" href={SHOP_MANAGER_URL} target="_blank">
                 Open Etsy Shop Manager
               </s-button>
             </s-banner>
-          ) : (
-            <s-select
-              label="Processing profile"
-              details="How long you take to make or ship an item. Etsy requires one for every physical listing."
-              value={processingValue}
-              onChange={(e: Event) => setReadinessStateId(value(e))}
-            >
-              {!processingValue && <s-option value="">Choose a processing profile</s-option>}
-              {processing.items.map((p) => (
-                <s-option key={p.id} value={p.id}>
-                  {p.label}
-                </s-option>
-              ))}
-            </s-select>
           )}
+          {returns.error && <s-banner tone="critical">{returns.error}</s-banner>}
 
-          {returns.error ? (
-            <s-banner tone="critical">{returns.error}</s-banner>
-          ) : (
-            <s-select label="Return policy" value={returnPolicyId} onChange={(e: Event) => setReturnPolicyId(value(e))}>
-              <s-option value="">Etsy’s default for your shop</s-option>
-              {returns.items.map((p) => (
-                <s-option key={p.id} value={p.id}>
-                  {p.label}
-                </s-option>
-              ))}
-            </s-select>
-          )}
+          <s-query-container>
+            <s-grid gridTemplateColumns={THREE_COLUMNS} gap="base">
+              {shipping.items.length > 0 && (
+                <s-select label="Shipping profile" value={shippingValue} onChange={(e: Event) => setShippingProfileId(value(e))}>
+                  {!shippingValue && <s-option value="">Choose a shipping profile</s-option>}
+                  {shipping.items.map((p) => (
+                    <s-option key={p.id} value={p.id}>
+                      {p.label}
+                    </s-option>
+                  ))}
+                </s-select>
+              )}
+              {processing.items.length > 0 && (
+                <s-select
+                  label="Processing profile"
+                  value={processingValue}
+                  onChange={(e: Event) => setReadinessStateId(value(e))}
+                >
+                  {!processingValue && <s-option value="">Choose a processing profile</s-option>}
+                  {processing.items.map((p) => (
+                    <s-option key={p.id} value={p.id}>
+                      {p.label}
+                    </s-option>
+                  ))}
+                </s-select>
+              )}
+              {!returns.error && (
+                <s-select label="Return policy" value={returnPolicyId} onChange={(e: Event) => setReturnPolicyId(value(e))}>
+                  <s-option value="">Etsy’s default for your shop</s-option>
+                  {returns.items.map((p) => (
+                    <s-option key={p.id} value={p.id}>
+                      {p.label}
+                    </s-option>
+                  ))}
+                </s-select>
+              )}
+            </s-grid>
+          </s-query-container>
         </s-stack>
       </s-section>
 
       <s-section heading="Prices and stock">
-        <s-stack direction="block" gap="base">
-          <s-number-field
-            label="Price adjustment"
-            suffix="%"
-            details={
-              data.etsyCurrency
-                ? `Shopify prices are changed by this percentage and listed in your Etsy currency (${data.etsyCurrency}). Use it to cover Etsy’s fees or to convert currency.`
-                : "Shopify prices are changed by this percentage. Use it to cover Etsy’s fees or to convert currency."
-            }
-            value={priceAdjustment}
-            min={-90}
-            max={1000}
-            step={0.01}
-            onInput={(e: Event) => setPriceAdjustment(value(e))}
-          />
-          <s-number-field
-            label="Quantity for products that don’t track stock"
-            details="Etsy needs a quantity for every listing. Products that track stock in Shopify use their own quantity, up to 999."
-            value={untrackedQuantity}
-            min={1}
-            max={999}
-            step={1}
-            onInput={(e: Event) => setUntrackedQuantity(value(e))}
-          />
-        </s-stack>
+        <s-query-container>
+          <s-grid gridTemplateColumns={TWO_COLUMNS} gap="base">
+            <s-number-field
+              label="Price adjustment"
+              suffix="%"
+              details={
+                data.etsyCurrency
+                  ? `Listed in ${data.etsyCurrency}. Covers Etsy fees or converts currency.`
+                  : "Covers Etsy fees or converts currency."
+              }
+              value={priceAdjustment}
+              min={-90}
+              max={1000}
+              step={0.01}
+              onInput={(e: Event) => setPriceAdjustment(value(e))}
+            />
+            <s-number-field
+              label="Quantity when stock isn’t tracked"
+              details="Tracked products use their Shopify stock, up to 999."
+              value={untrackedQuantity}
+              min={1}
+              max={999}
+              step={1}
+              onInput={(e: Event) => setUntrackedQuantity(value(e))}
+            />
+          </s-grid>
+        </s-query-container>
       </s-section>
 
       <s-section heading="Automatic sync">
         <s-stack direction="block" gap="base">
           <s-checkbox
             label="Update Etsy listings when products change in Shopify"
-            details="For products you sent to Etsy: title, description, tags, prices, SKUs and stock are updated a few minutes after you change them. Photos aren’t changed."
+            details="Title, description, tags, prices, SKUs and stock of products you sent. Photos aren’t changed."
             checked={autoUpdate}
             onChange={(e: Event) => setAutoUpdate(checked(e))}
           />
           <s-checkbox
             label="Keep stock in sync both ways"
-            details="When stock changes in Shopify, the linked Etsy listing gets the new quantity. When something sells on Etsy, its stock goes down in Shopify at your primary location. Covers products you imported from Etsy and products you sent to it."
+            details="Shopify stock changes go to Etsy; Etsy sales lower Shopify stock at your primary location. Starts when turned on; cancelled Etsy orders aren’t added back."
             checked={syncStock}
             onChange={(e: Event) => setSyncStock(checked(e))}
           />
           {syncStock && !data.canReadOrders && (
             <s-banner tone="warning" heading="Allow MakerMove to see Etsy orders">
               <s-paragraph>
-                To lower Shopify stock when something sells on Etsy, MakerMove needs to see your Etsy orders. It only reads
-                which items sold and how many, and doesn’t keep buyer details. Save your settings first, then allow it on
-                Etsy.
+                Needed to lower Shopify stock when something sells on Etsy. MakerMove reads only which items sold and how
+                many. Save first, then allow it on Etsy.
               </s-paragraph>
               <s-button
                 slot="secondary-actions"
@@ -371,10 +376,6 @@ export default function ExportSettingsPage() {
               </s-button>
             </s-banner>
           )}
-          <s-text color="subdued">
-            Stock sync starts from the moment you turn it on; earlier Etsy sales aren’t applied. Cancelled Etsy orders
-            don’t add stock back in Shopify.
-          </s-text>
         </s-stack>
       </s-section>
 

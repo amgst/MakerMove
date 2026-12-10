@@ -15,11 +15,14 @@ export function CategoryPicker({
   onChange,
   label = "Etsy category",
   details,
+  columns = 1,
 }: {
   value: Category | null;
   onChange: (category: Category) => void;
   label?: string;
   details?: string;
+  /** 2: search and dropdowns side by side when there's room (stacked on narrow screens). */
+  columns?: 1 | 2;
 }) {
   const browse = useFetcher<{ levels: Level[]; error?: string }>();
   const search = useFetcher<{ results: Category[]; error?: string }>();
@@ -49,8 +52,8 @@ export function CategoryPicker({
     onChange(category);
   };
 
-  return (
-    <s-stack direction="block" gap="small-200">
+  const fields = (
+    <>
       <s-search-field
         label="Search Etsy categories"
         placeholder="Earrings, candles, phone cases…"
@@ -121,6 +124,20 @@ export function CategoryPicker({
           })}
         </>
       )}
+    </>
+  );
+
+  if (columns === 2)
+    return (
+      <s-query-container>
+        <s-grid gridTemplateColumns="@container (inline-size > 500px) 1fr 1fr, 1fr" gap="base" alignItems="start">
+          {fields}
+        </s-grid>
+      </s-query-container>
+    );
+  return (
+    <s-stack direction="block" gap="small-200">
+      {fields}
     </s-stack>
   );
 }
