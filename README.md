@@ -37,7 +37,8 @@ Both are off by default and turned on in Etsy listing settings.
 
 - **Update Etsy listings when products change** (`autoUpdate`) — for products sent from Shopify. `products/update` and `inventory_levels/update` webhooks queue a `SyncJob` per product (20 s debounce). The job rewrites the listing only when its content fingerprint (`ImportedListing.contentHash`: text, tags, prices, SKUs) changed; otherwise it sends stock only.
 - **Two-way stock** (`syncStock`) — for every linked listing. Shopify stock → Etsy quantity (reads the Etsy inventory, changes only quantities, keeps Etsy's prices and variations). Etsy sales → Shopify: new Etsy order lines since `salesCheckedAt` lower Shopify stock at the primary location (`inventoryAdjustQuantities`, idempotent per Etsy transaction, recorded in `EtsySale`). Needs Etsy's `transactions_r` scope, asked for from the settings page. Shopify is the source of truth; cancelled Etsy orders aren't added back.
-- **`/cron/sync`** does the work (Etsy sales first, then queued listings, then auto-import and reviews) and must be called every few minutes with `Authorization: Bearer $CRON_SECRET`. Each shop's Etsy orders are checked at most every ~4 minutes because Etsy limits requests per day per app.
+- **Order sync** (`syncOrders`) — paid, non-cancelled Etsy receipts created after `ordersSince` (read with `min_last_modified` since `ordersCheckedAt`, so orders paid late aren't missed) become paid Shopify orders via `orderCreate` (`app/lib/orders.server.ts`): linked variants or custom lines, variations as line item properties, shipping line, one fixed discount, Etsy-collected tax as a channel-liable tax line, shipping name and address, `Etsy` + `etsy-order-<id>` tags, `sourceIdentifier`, `FULFILLED` when already shipped. `inventoryBehaviour: BYPASS` (stock is stock sync's job) and no buyer email or Shopify customer. `EtsyOrder` claims each receipt before creating it; a retry looks the order up by tag first because `orderCreate` has no idempotency key. Up to 10 orders per shop per run (dev stores allow 5 a minute); failures retry 3 times with backoff. Needs Etsy `transactions_r` and the optional Shopify scope `write_orders` (asked for with `shopify.scopes.request`), plus protected customer data access (name, address) in the Partner Dashboard. The Etsy and Shopify currencies must match.
+- **`/cron/sync`** does the work (Etsy sales first, then orders, then queued listings, then auto-import and reviews) and must be called every few minutes with `Authorization: Bearer $CRON_SECRET`. Each shop's Etsy orders are checked at most every ~4 minutes because Etsy limits requests per day per app.
 - What sync did is logged in `SyncEvent` and shown under "Recent sync activity". Sync records are kept 30 days.
 
 ## Setup
@@ -54,7 +55,8 @@ Both are off by default and turned on in Etsy listing settings.
 | `app/lib/etsy.server.ts` | Etsy OAuth, token refresh, API reads, listing writes, and the category list |
 | `app/lib/importer.server.ts` | Etsy listing → Shopify `productSet`, inventory, publishing |
 | `app/lib/exporter.server.ts` | Shopify product → Etsy draft listing, inventory, photos |
-| `app/lib/sync.server.ts` | Automatic sync: job queue, stock to Etsy, Etsy sales to Shopify, auto-import, review runs, activity log |
+| `app/lib/sync.server.ts` | Automatic sync: job queue, stock to Etsy, Etsy sales to Shopify, order sync, auto-import, review runs, activity log |
+| `app/lib/orders.server.ts` | Etsy receipt → Shopify `orderCreate` input, order access check, duplicate lookup |
 | `app/lib/rules.ts` | Price rounding and SKU generation (shared with the browser) |
 | `app/lib/matcher.server.ts` | Smart Matcher: loading both catalogues and suggesting pairs |
 | `app/lib/reviews.server.ts` | Etsy reviews → product metafields |

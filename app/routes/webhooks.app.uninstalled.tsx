@@ -14,7 +14,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     db.etsyConnection.deleteMany({ where: { shop } }),
     db.etsyOAuthState.deleteMany({ where: { shop } }),
     db.syncJob.deleteMany({ where: { shop } }),
-    db.exportSettings.updateMany({ where: { shop }, data: { autoUpdate: false, syncStock: false } }),
+    db.exportSettings.updateMany({ where: { shop }, data: { autoUpdate: false, syncStock: false, syncOrders: false } }),
     db.importSettings.updateMany({ where: { shop }, data: { autoImport: false, importReviews: false } }),
   ]);
 

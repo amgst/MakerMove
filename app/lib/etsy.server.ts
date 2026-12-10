@@ -12,7 +12,7 @@ const TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token";
 const API = "https://api.etsy.com/v3/application";
 /**
  * Read-only by default. More is asked for only when the merchant turns a feature on:
- * listings_w to send products to Etsy, transactions_r to see Etsy sales for stock sync.
+ * listings_w to send products to Etsy, transactions_r to see Etsy orders for stock and order sync.
  */
 const READ_SCOPES = ["listings_r", "shops_r"];
 export const ETSY_SCOPES = { write: "listings_w", orders: "transactions_r" } as const;
@@ -260,6 +260,21 @@ export async function etsyFor(shop: string) {
         sort_on: "created",
         sort_order: "asc",
       }),
+
+    /** Paid, not cancelled orders changed since `minModified` (unix seconds), oldest change first. Needs transactions_r. */
+    paidReceipts: (minModified: number, limit: number, offset: number) =>
+      get<{ count: number; results: EtsyReceipt[] }>(`${shopPath}/receipts`, {
+        min_last_modified: minModified,
+        was_paid: "true",
+        was_canceled: "false",
+        limit,
+        offset,
+        sort_on: "updated",
+        sort_order: "asc",
+      }),
+
+    /** One order. Needs transactions_r. */
+    receipt: (id: string) => get<EtsyReceipt>(`${shopPath}/receipts/${id}`),
 
     taxonomy: () => get<{ results: TaxonomyNode[] }>(`/seller-taxonomy/nodes`),
 
@@ -525,21 +540,48 @@ export type EtsyInventory = {
   readiness_state_on_property?: number[] | null;
 };
 
-/** One line of an Etsy order. Only these fields are used; buyer details in the receipt are ignored. */
+/** One line of an Etsy order. */
 export type EtsyTransaction = {
   transaction_id: number;
   listing_id: number | null;
   product_id?: number | null;
+  title?: string | null;
   quantity: number;
+  price?: EtsyMoney;
   sku?: string | null;
   is_digital?: boolean;
   variations?: { formatted_name?: string; formatted_value?: string }[];
   product_data?: { property_name?: string; values?: string[] }[];
 };
 
+/**
+ * An Etsy order. Stock sync uses only the status and lines. Order sync also passes the shipping name and
+ * address straight to the Shopify order; MakerMove never stores them. Buyer email and Etsy user IDs aren't read.
+ */
 export type EtsyReceipt = {
   receipt_id: number;
   status?: string;
+  is_paid?: boolean;
+  is_shipped?: boolean;
+  name?: string | null;
+  first_line?: string | null;
+  second_line?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zip?: string | null;
+  country_iso?: string | null;
+  message_from_buyer?: string | null;
+  is_gift?: boolean;
+  gift_message?: string | null;
+  created_timestamp?: number;
+  create_timestamp?: number;
+  subtotal?: EtsyMoney;
+  total_shipping_cost?: EtsyMoney;
+  total_tax_cost?: EtsyMoney;
+  total_vat_cost?: EtsyMoney;
+  discount_amt?: EtsyMoney;
+  gift_wrap_price?: EtsyMoney;
+  grandtotal?: EtsyMoney;
   transactions?: EtsyTransaction[];
 };
 

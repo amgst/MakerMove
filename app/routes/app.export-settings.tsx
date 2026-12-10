@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useFetcher, useLoaderData } from "react-router";
+import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
@@ -16,6 +16,7 @@ import {
 } from "../lib/etsy.server";
 import { getExportSettings } from "../lib/exporter.server";
 import { recentEvents } from "../lib/sync.server";
+import { ORDER_SCOPE, orderAccess } from "../lib/orders.server";
 import { WHEN_MADE, WHO_MADE } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
 import { RulesFields, type Rules } from "../components/RulesFields";
@@ -29,7 +30,7 @@ const TWO_COLUMNS = "@container (inline-size > 500px) 1fr 1fr, 1fr";
 const THREE_COLUMNS = "@container (inline-size > 700px) 1fr 1fr 1fr, @container (inline-size > 500px) 1fr 1fr, 1fr";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, admin } = await authenticate.admin(request);
   const etsy = await etsyFor(session.shop);
   const settings = await getExportSettings(session.shop);
   if (!etsy) return { settings, connected: false as const };
@@ -43,11 +44,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return { items: [] as T[], error: e instanceof EtsyError ? e.message : "Couldn’t load this from Etsy." };
     }
   };
-  const [shipping, processing, returns, events] = await Promise.all([
+  const [shipping, processing, returns, events, access] = await Promise.all([
     load<EtsyShippingProfile>(etsy.shippingProfiles),
     load<EtsyProcessingProfile>(etsy.processingProfiles),
     load<EtsyReturnPolicy>(etsy.returnPolicies),
     recentEvents(session.shop),
+    orderAccess(admin).catch((e) => {
+      console.error(e);
+      return null;
+    }),
   ]);
 
   return {
@@ -55,6 +60,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     connected: true as const,
     etsyCurrency: etsy.connection.etsyCurrency,
     canReadOrders: etsy.canReadOrders,
+    canCreateOrders: access?.canCreateOrders ?? false,
+    shopCurrency: access?.currency ?? null,
     events: events.map((e) => ({ id: e.id, ok: e.ok, message: e.message, at: e.createdAt.toISOString() })),
     shipping: { error: shipping.error, items: shipping.items.map((p) => ({ id: String(p.shipping_profile_id), label: p.title })) },
     processing: processingOptions(processing),
@@ -129,12 +136,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     untrackedQuantity: qty,
     autoUpdate: form.get("autoUpdate") === "true",
     syncStock: form.get("syncStock") === "true",
+    syncOrders: form.get("syncOrders") === "true",
     ...parseRules(form),
   };
   const previous = await getExportSettings(session.shop);
+  const now = new Date();
   // Turning stock sync on starts from now: earlier Etsy sales are already reflected in both shops.
-  const salesCheckedAt = data.syncStock && !previous.syncStock ? { salesCheckedAt: new Date() } : {};
-  await prisma.exportSettings.update({ where: { shop: session.shop }, data: { ...data, ...salesCheckedAt } });
+  const salesCheckedAt = data.syncStock && !previous.syncStock ? { salesCheckedAt: now } : {};
+  // Order sync copies only orders placed after it was turned on.
+  const ordersSince = data.syncOrders && !previous.syncOrders ? { ordersSince: now, ordersCheckedAt: now } : {};
+  await prisma.exportSettings.update({
+    where: { shop: session.shop },
+    data: { ...data, ...salesCheckedAt, ...ordersSince },
+  });
   return { ok: true, error: null, url: null };
 };
 
@@ -160,6 +174,9 @@ export default function ExportSettingsPage() {
   const [untrackedQuantity, setUntrackedQuantity] = useState(String(settings.untrackedQuantity));
   const [autoUpdate, setAutoUpdate] = useState(settings.autoUpdate);
   const [syncStock, setSyncStock] = useState(settings.syncStock);
+  const [syncOrders, setSyncOrders] = useState(settings.syncOrders);
+  const [askingShopify, setAskingShopify] = useState(false);
+  const revalidator = useRevalidator();
   const [rules, setRules] = useState<Rules>({
     priceRounding: settings.priceRounding,
     generateSkus: settings.generateSkus,
@@ -209,6 +226,7 @@ export default function ExportSettingsPage() {
         untrackedQuantity,
         autoUpdate: String(autoUpdate),
         syncStock: String(syncStock),
+        syncOrders: String(syncOrders),
         priceRounding: rules.priceRounding,
         generateSkus: String(rules.generateSkus),
         skuPrefix: rules.skuPrefix,
@@ -379,11 +397,47 @@ export default function ExportSettingsPage() {
             checked={syncStock}
             onChange={(e: Event) => setSyncStock(checked(e))}
           />
-          {syncStock && !data.canReadOrders && (
+          <s-checkbox
+            label="Copy Etsy orders to Shopify"
+            details="Each paid Etsy order becomes a paid Shopify order with its items, shipping address, shipping, discount and tax, so you can fulfil and report on it in Shopify. Starts with orders placed after you turn it on. Doesn’t change stock (that’s stock sync) or email the buyer."
+            checked={syncOrders}
+            onChange={(e: Event) => setSyncOrders(checked(e))}
+          />
+          {syncOrders && !data.canCreateOrders && (
+            <s-banner tone="warning" heading="Allow MakerMove to create orders in Shopify">
+              <s-paragraph>Needed to add your Etsy orders to Shopify.</s-paragraph>
+              <s-button
+                slot="secondary-actions"
+                loading={askingShopify}
+                onClick={async () => {
+                  setAskingShopify(true);
+                  try {
+                    await app.scopes.request([ORDER_SCOPE]);
+                    revalidator.revalidate();
+                  } finally {
+                    setAskingShopify(false);
+                  }
+                }}
+              >
+                Allow in Shopify
+              </s-button>
+            </s-banner>
+          )}
+          {syncOrders && data.shopCurrency && data.etsyCurrency && data.shopCurrency !== data.etsyCurrency && (
+            <s-banner tone="critical" heading="Your shops use different currencies">
+              <s-paragraph>
+                Your Etsy shop sells in {data.etsyCurrency} and your Shopify store uses {data.shopCurrency}. Shopify orders
+                must be in the store’s currency, so Etsy orders can’t be copied.
+              </s-paragraph>
+            </s-banner>
+          )}
+          {(syncStock || syncOrders) && !data.canReadOrders && (
             <s-banner tone="warning" heading="Allow MakerMove to see Etsy orders">
               <s-paragraph>
-                Needed to lower Shopify stock when something sells on Etsy. MakerMove reads only which items sold and how
-                many. Save first, then allow it on Etsy.
+                {syncOrders
+                  ? "Needed to copy Etsy orders to Shopify and to lower stock when something sells. MakerMove passes the shipping name and address to your Shopify order and doesn’t keep them."
+                  : "Needed to lower Shopify stock when something sells on Etsy. MakerMove reads only which items sold and how many."}{" "}
+                Save first, then allow it on Etsy.
               </s-paragraph>
               <s-button
                 slot="secondary-actions"

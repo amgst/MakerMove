@@ -57,6 +57,14 @@ export default function Privacy() {
               other details from Etsy orders.
             </li>
             <li>
+              <strong>Order records.</strong> If you turn on order sync and allow it, the App reads paid Etsy orders
+              (items, prices, shipping, discount, tax, the buyer’s shipping name and address, and any message or gift
+              note) and creates the matching order in your Shopify store. The buyer’s name and address go straight to
+              that Shopify order; we don’t keep a copy. We keep only which Etsy order ID became which Shopify order ID,
+              so an order is never created twice. Buyers’ email addresses are not read, no Shopify customer is created,
+              and Shopify sends the buyer nothing.
+            </li>
+            <li>
               <strong>Etsy reviews.</strong> If you turn on Etsy reviews, the App reads your Etsy shop’s reviews
               (rating, text, date, photo and language, not reviewers’ names or IDs) and saves them on the linked
               products in your Shopify store, where your theme can show them. We don’t keep a copy.
@@ -65,8 +73,8 @@ export default function Privacy() {
           <p>
             Listing content (titles, descriptions, photos, prices, stock) is read from Etsy when you view or import
             listings and written to your Shopify store, or read from your Shopify store and written to Etsy when you send
-            products to Etsy; we do not keep a copy. The App does not access or store
-            information about your customers or orders on Etsy or Shopify.
+            products to Etsy; we do not keep a copy. Apart from the order sync described above, which you choose to
+            turn on, the App does not access or store information about your customers or orders on Etsy or Shopify.
           </p>
 
           <h2>How we use information</h2>
@@ -75,6 +83,7 @@ export default function Privacy() {
             <li>When you send products to Etsy, to create and update the matching draft listings in your Etsy shop.</li>
             <li>If you turn on automatic sync, to keep linked listings’ details and stock in step between both shops.</li>
             <li>If you turn on automatic import, to import new Etsy listings into your Shopify store.</li>
+            <li>If you turn on order sync, to create your paid Etsy orders in your Shopify store so you can fulfil them there.</li>
             <li>If you use the Smart Matcher, to compare your Etsy listings’ titles and SKUs with your Shopify products.</li>
             <li>To keep the App secure, fix problems and respond to support requests.</li>
           </ul>
@@ -105,7 +114,7 @@ export default function Privacy() {
           <p>
             All traffic to and from the App is encrypted with HTTPS. Etsy tokens are encrypted in our database. Access to
             your Shopify store uses Shopify’s authentication and only the permissions the App needs: products,
-            inventory, locations and publishing to sales channels.
+            inventory, locations and publishing to sales channels, and creating orders if you turn on order sync.
           </p>
 
           <h2>Etsy</h2>

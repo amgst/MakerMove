@@ -130,6 +130,12 @@ model ExportSettings {
   syncStock         Boolean  @default(false)
   /// Etsy orders created before this have been checked (or predate turning on stock sync).
   salesCheckedAt    DateTime?
+  /// Copy paid Etsy orders into Shopify as orders (needs Shopify write_orders and Etsy transactions_r).
+  syncOrders        Boolean  @default(false)
+  /// When order sync was turned on: only Etsy orders placed after this are copied.
+  ordersSince       DateTime?
+  /// Etsy orders changed before this have been looked at.
+  ordersCheckedAt   DateTime?
   updatedAt         DateTime @updatedAt
 }
 
@@ -169,4 +175,19 @@ model SyncEvent {
   createdAt DateTime @default(now())
 
   @@index([shop, createdAt])
+}
+
+/// An Etsy order (receipt) copied to Shopify, or being copied, so it is never created twice.
+/// Holds no buyer details: the buyer's name and address go straight to the Shopify order.
+model EtsyOrder {
+  shop           String
+  receiptId      String
+  status         String   // pending | created | failed
+  shopifyOrderId String?
+  attempts       Int      @default(0)
+  lastError      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@id([shop, receiptId])
 }

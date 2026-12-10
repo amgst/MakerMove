@@ -47,6 +47,10 @@ const FAQ = [
     a: "Yes. In Etsy listing settings, turn on “Update Etsy listings when products change in Shopify” to send changes to title, description, tags, prices, SKUs and stock a few minutes after you make them. Turn on “Keep stock in sync both ways” so Shopify stock changes reach Etsy and Etsy sales lower Shopify stock. Recent sync activity, including any problems, is listed on the same page.",
   },
   {
+    q: "Can Etsy orders show up in Shopify?",
+    a: "Yes. In Etsy listing settings, turn on “Copy Etsy orders to Shopify” and allow MakerMove to see Etsy orders and to create orders in Shopify. Every few minutes, each new paid Etsy order becomes a paid Shopify order tagged “Etsy”, with its items, shipping address, shipping, discount, tax and the buyer’s message. Items linked to a Shopify product use that product; others are added as custom items. Orders already shipped on Etsy arrive marked fulfilled. It starts with orders placed after you turn it on. It doesn’t email the buyer or change stock: turn on stock sync for that. Your Etsy shop and Shopify store must use the same currency.",
+  },
+  {
     q: "How does two-way stock sync work?",
     a: "Shopify’s stock is the reference. When it changes, MakerMove gives the linked Etsy listing the same quantity. Every few minutes MakerMove checks Etsy for new orders and lowers Shopify stock at your primary location by what sold. It starts when you turn it on, ignores cancelled orders, and needs your permission to see Etsy orders. MakerMove reads only which items sold and how many, not buyer details.",
   },
