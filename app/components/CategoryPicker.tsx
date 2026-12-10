@@ -3,7 +3,13 @@ import { useFetcher } from "react-router";
 
 export type Category = { id: number; path: string };
 
-/** Search Etsy's categories and choose one. Matches load from /app/etsy-categories as the merchant types. */
+type Option = { id: number; name: string; path: string; hasChildren: boolean };
+type Level = { options: Option[]; selected: number | null };
+
+/**
+ * Choose an Etsy category by browsing it level by level (Jewelry → Earrings → Stud earrings),
+ * or by searching. Data comes from /app/etsy-categories.
+ */
 export function CategoryPicker({
   value,
   onChange,
@@ -15,52 +21,106 @@ export function CategoryPicker({
   label?: string;
   details?: string;
 }) {
+  const browse = useFetcher<{ levels: Level[]; error?: string }>();
   const search = useFetcher<{ results: Category[]; error?: string }>();
   const [q, setQ] = useState("");
+  const searching = q.trim().length >= 2;
+
+  // Load the dropdowns leading to the chosen category (or the top level when none is chosen).
+  useEffect(() => {
+    browse.load(`/app/etsy-categories?browse=${value?.id ?? ""}`);
+    // browse.load changes identity on every render; reload only when the category changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value?.id]);
 
   useEffect(() => {
-    const term = q.trim();
-    if (term.length < 2) return;
-    const t = setTimeout(() => search.load(`/app/etsy-categories?q=${encodeURIComponent(term)}`), 300);
+    if (!searching) return;
+    const t = setTimeout(() => search.load(`/app/etsy-categories?q=${encodeURIComponent(q.trim())}`), 300);
     return () => clearTimeout(t);
-    // search.load is stable enough for this; depending on `search` would reload on every response.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
 
+  const levels = browse.data?.levels ?? [];
   const results = search.data?.results ?? [];
-  const options = value ? [value, ...results.filter((r) => r.id !== value.id)] : results;
-  const searched = q.trim().length >= 2 && search.state === "idle" && search.data;
+  const error = browse.data?.error || search.data?.error;
+
+  const pick = (category: Category) => {
+    setQ("");
+    onChange(category);
+  };
 
   return (
     <s-stack direction="block" gap="small-200">
       <s-search-field
-        label="Find an Etsy category"
-        placeholder="Earrings, candles, art prints…"
+        label="Search Etsy categories"
+        placeholder="Earrings, candles, phone cases…"
         value={q}
         onInput={(e: Event) => setQ((e.currentTarget as HTMLInputElement).value)}
       />
-      <s-select
-        label={label}
-        details={search.data?.error || details}
-        value={value ? String(value.id) : ""}
-        disabled={!options.length}
-        onChange={(e: Event) => {
-          const id = Number((e.currentTarget as HTMLSelectElement).value);
-          const chosen = options.find((o) => o.id === id);
-          if (chosen) onChange(chosen);
-        }}
-      >
-        {!value && (
+
+      {searching ? (
+        <s-select
+          label="Matching categories"
+          details={error || "Choose one to use it, or clear the search to browse instead."}
+          value=""
+          disabled={!results.length}
+          onChange={(e: Event) => {
+            const id = Number((e.currentTarget as HTMLSelectElement).value);
+            const chosen = results.find((r) => r.id === id);
+            if (chosen) pick(chosen);
+          }}
+        >
           <s-option value="">
-            {searched && !results.length ? "No categories match your search" : "Search above, then choose a category"}
+            {search.state !== "idle"
+              ? "Searching…"
+              : results.length
+                ? `${results.length} matching categories — choose one`
+                : "No categories match your search"}
           </s-option>
-        )}
-        {options.map((o) => (
-          <s-option key={o.id} value={String(o.id)}>
-            {o.path}
-          </s-option>
-        ))}
-      </s-select>
+          {results.map((r) => (
+            <s-option key={r.id} value={String(r.id)}>
+              {r.path}
+            </s-option>
+          ))}
+        </s-select>
+      ) : (
+        <>
+          {levels.length === 0 && (
+            <s-text color="subdued">{error || (browse.state !== "idle" ? "Loading Etsy categories…" : "")}</s-text>
+          )}
+          {levels.map((level, i) => {
+            const parent = i > 0 ? levels[i - 1].options.find((o) => o.id === levels[i - 1].selected) : null;
+            const last = i === levels.length - 1;
+            return (
+              <s-select
+                key={`${i}-${parent?.id ?? "top"}`}
+                label={i === 0 ? label : "Subcategory"}
+                details={last ? error || details : undefined}
+                value={level.selected ? String(level.selected) : ""}
+                disabled={browse.state !== "idle"}
+                onChange={(e: Event) => {
+                  const id = Number((e.currentTarget as HTMLSelectElement).value);
+                  const chosen = level.options.find((o) => o.id === id);
+                  // "All of …" keeps the parent category.
+                  if (chosen) pick({ id: chosen.id, path: chosen.path });
+                  else if (parent) pick({ id: parent.id, path: parent.path });
+                }}
+              >
+                {i === 0 ? (
+                  !level.selected && <s-option value="">Choose a category</s-option>
+                ) : (
+                  <s-option value="">{parent ? `All of ${parent.name}` : "Any"}</s-option>
+                )}
+                {level.options.map((o) => (
+                  <s-option key={o.id} value={String(o.id)}>
+                    {o.hasChildren ? `${o.name} ›` : o.name}
+                  </s-option>
+                ))}
+              </s-select>
+            );
+          })}
+        </>
+      )}
     </s-stack>
   );
 }

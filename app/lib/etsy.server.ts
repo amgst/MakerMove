@@ -271,25 +271,68 @@ export async function etsyFor(shop: string) {
 
 export type EtsyCategory = { id: number; path: string };
 
+/** A category in the tree: its name, full path, parent (null at the top) and children, in Etsy's order. */
+type CategoryNode = EtsyCategory & { name: string; parentId: number | null; childIds: number[] };
+
 type TaxonomyNode = { id: number; name: string; children?: TaxonomyNode[] };
 
-let taxonomyCache: { at: number; list: EtsyCategory[] } | null = null;
+type Taxonomy = { list: CategoryNode[]; byId: Map<number, CategoryNode>; rootIds: number[] };
 
-/** Every Etsy category as "Parent > Child" paths. The tree rarely changes, so it is kept for a day. */
-export async function etsyCategories(etsy: EtsyClient): Promise<EtsyCategory[]> {
-  if (taxonomyCache && taxonomyCache.at > Date.now() - 24 * 60 * 60 * 1000) return taxonomyCache.list;
+let taxonomyCache: { at: number; taxonomy: Taxonomy } | null = null;
+
+/** Etsy's category tree. It rarely changes, so it is kept for a day. */
+async function taxonomy(etsy: EtsyClient): Promise<Taxonomy> {
+  if (taxonomyCache && taxonomyCache.at > Date.now() - 24 * 60 * 60 * 1000) return taxonomyCache.taxonomy;
   const res = await etsy.taxonomy();
-  const list: EtsyCategory[] = [];
-  const walk = (nodes: TaxonomyNode[], parent: string) => {
+  const list: CategoryNode[] = [];
+  const walk = (nodes: TaxonomyNode[], parent: CategoryNode | null) => {
     for (const n of nodes) {
-      const path = parent ? `${parent} > ${n.name}` : n.name;
-      list.push({ id: n.id, path });
-      if (n.children?.length) walk(n.children, path);
+      const node: CategoryNode = {
+        id: n.id,
+        name: n.name,
+        path: parent ? `${parent.path} > ${n.name}` : n.name,
+        parentId: parent?.id ?? null,
+        childIds: (n.children ?? []).map((c) => c.id),
+      };
+      list.push(node);
+      if (n.children?.length) walk(n.children, node);
     }
   };
-  walk(res.results, "");
-  taxonomyCache = { at: Date.now(), list };
-  return list;
+  walk(res.results, null);
+  const result = { list, byId: new Map(list.map((n) => [n.id, n])), rootIds: res.results.map((n) => n.id) };
+  taxonomyCache = { at: Date.now(), taxonomy: result };
+  return result;
+}
+
+/** Every Etsy category as "Parent > Child" paths, for search. */
+export async function etsyCategories(etsy: EtsyClient): Promise<EtsyCategory[]> {
+  return (await taxonomy(etsy)).list;
+}
+
+export type CategoryLevel = {
+  options: { id: number; name: string; path: string; hasChildren: boolean }[];
+  selected: number | null;
+};
+
+/**
+ * The dropdowns for browsing to a category: one level per step from the top down to `id`,
+ * plus its subcategories when it has any. With no id, just the top-level categories.
+ */
+export async function categoryLevels(etsy: EtsyClient, id: number | null): Promise<CategoryLevel[]> {
+  const { byId, rootIds } = await taxonomy(etsy);
+  const trail: CategoryNode[] = [];
+  for (let n = id ? byId.get(id) : undefined; n; n = n.parentId ? byId.get(n.parentId) : undefined) trail.unshift(n);
+
+  const options = (ids: number[]) =>
+    ids.flatMap((i) => {
+      const n = byId.get(i);
+      return n ? [{ id: n.id, name: n.name, path: n.path, hasChildren: n.childIds.length > 0 }] : [];
+    });
+  const levels: CategoryLevel[] = [{ options: options(rootIds), selected: trail[0]?.id ?? null }];
+  trail.forEach((n, i) => {
+    if (n.childIds.length) levels.push({ options: options(n.childIds), selected: trail[i + 1]?.id ?? null });
+  });
+  return levels;
 }
 
 export function searchCategories(list: EtsyCategory[], q: string, limit = 30) {
