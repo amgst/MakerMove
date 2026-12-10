@@ -8,11 +8,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   console.log(`Received ${topic} webhook for ${shop}`);
 
   // Webhooks can arrive more than once, so every step must be safe to repeat.
-  // Etsy tokens are removed right away; import history stays until shop/redact.
+  // Etsy tokens are removed and sync stops right away; import history stays until shop/redact.
   await db.$transaction([
     db.session.deleteMany({ where: { shop } }),
     db.etsyConnection.deleteMany({ where: { shop } }),
     db.etsyOAuthState.deleteMany({ where: { shop } }),
+    db.syncJob.deleteMany({ where: { shop } }),
+    db.exportSettings.updateMany({ where: { shop }, data: { autoUpdate: false, syncStock: false } }),
   ]);
 
   return new Response();

@@ -4,7 +4,7 @@ import { useFetcher, useLoaderData, useNavigate, useNavigation, useRevalidator }
 import { useAppBridge } from "@shopify/app-bridge-react";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
-import { beginConnect, etsyConfigured, etsyFor } from "../lib/etsy.server";
+import { beginConnect, ETSY_SCOPES, etsyConfigured, etsyFor } from "../lib/etsy.server";
 import { getExportSettings, linkedListings, missingText, type ExportResult } from "../lib/exporter.server";
 import { etsyEditUrl } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
@@ -115,7 +115,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   if (form.get("intent") !== "allow") return { url: null, error: "Unknown action" };
   try {
-    return { url: await beginConnect(session.shop, true), error: null };
+    return { url: await beginConnect(session.shop, [ETSY_SCOPES.write], "/app/export"), error: null };
   } catch (e) {
     console.error(e);
     return { url: null, error: e instanceof Error ? e.message : "Something went wrong." };

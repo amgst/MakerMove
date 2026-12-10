@@ -55,6 +55,8 @@ model EtsyOAuthState {
   shop         String
   codeVerifier String
   scopes       String   @default("listings_r shops_r")
+  /// Where in the app to return after Etsy sends the merchant back, e.g. /app/export.
+  returnTo     String?
   createdAt    DateTime @default(now())
 
   @@index([createdAt])
@@ -81,6 +83,9 @@ model ImportedListing {
   shopifyProductId String
   title            String
   origin           String   @default("etsy") // etsy | shopify
+  /// Fingerprint of what was last sent to Etsy (text, prices, SKUs; not stock), so automatic
+  /// updates only rewrite the listing when its content changed.
+  contentHash      String?
   importedAt       DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
@@ -102,5 +107,49 @@ model ExportSettings {
   returnPolicyId    String?
   priceAdjustment   Float    @default(0) // percent, e.g. 10 = +10%
   untrackedQuantity Int      @default(1) // Etsy quantity for products that don't track stock
+  /// Update linked Etsy listings when products sent from Shopify change.
+  autoUpdate        Boolean  @default(false)
+  /// Two-way stock: Shopify stock changes go to Etsy; Etsy sales lower Shopify stock.
+  syncStock         Boolean  @default(false)
+  /// Etsy orders created before this have been checked (or predate turning on stock sync).
+  salesCheckedAt    DateTime?
   updatedAt         DateTime @updatedAt
+}
+
+/// A Shopify product whose Etsy listing needs updating. One row per product; repeated changes
+/// push dueAt back a little, so a burst of edits becomes one Etsy update. Processed by /cron/sync.
+model SyncJob {
+  id               String   @id @default(cuid())
+  shop             String
+  shopifyProductId String
+  dueAt            DateTime
+  attempts         Int      @default(0)
+  lastError        String?
+  createdAt        DateTime @default(now())
+
+  @@unique([shop, shopifyProductId])
+  @@index([dueAt])
+}
+
+/// An Etsy order line already applied to Shopify stock (or skipped), so it is never counted twice.
+/// Holds no buyer details. Kept for 30 days.
+model EtsySale {
+  shop          String
+  transactionId String
+  result        String
+  createdAt     DateTime @default(now())
+
+  @@id([shop, transactionId])
+  @@index([createdAt])
+}
+
+/// What automatic sync did, shown to the merchant in Etsy listing settings. Kept for 30 days.
+model SyncEvent {
+  id        String   @id @default(cuid())
+  shop      String
+  ok        Boolean
+  message   String
+  createdAt DateTime @default(now())
+
+  @@index([shop, createdAt])
 }

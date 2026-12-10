@@ -50,6 +50,12 @@ export default function Privacy() {
               IDs are linked to which Shopify products, so importing or sending again updates the same product or
               listing.
             </li>
+            <li>
+              <strong>Sync records.</strong> If you turn on stock sync and allow it, the App reads your Etsy orders to see
+              which items sold and how many. It keeps the IDs of order lines it has applied, for 30 days, so a sale is
+              never counted twice, and a 30-day log of what sync did. It does not store buyers’ names, addresses or
+              other details from Etsy orders.
+            </li>
           </ul>
           <p>
             Listing content (titles, descriptions, photos, prices, stock) is read from Etsy when you view or import
@@ -62,6 +68,7 @@ export default function Privacy() {
           <ul>
             <li>To show your Etsy listings and create or update the matching products in your Shopify store.</li>
             <li>When you send products to Etsy, to create and update the matching draft listings in your Etsy shop.</li>
+            <li>If you turn on automatic sync, to keep linked listings’ details and stock in step between both shops.</li>
             <li>To keep the App secure, fix problems and respond to support requests.</li>
           </ul>
 

@@ -6,6 +6,8 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 import {
+  beginConnect,
+  ETSY_SCOPES,
   EtsyError,
   etsyFor,
   type EtsyProcessingProfile,
@@ -13,6 +15,7 @@ import {
   type EtsyShippingProfile,
 } from "../lib/etsy.server";
 import { getExportSettings } from "../lib/exporter.server";
+import { recentEvents } from "../lib/sync.server";
 import { WHEN_MADE, WHO_MADE } from "../lib/export.shared";
 import { CategoryPicker, type Category } from "../components/CategoryPicker";
 
@@ -34,16 +37,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       return { items: [] as T[], error: e instanceof EtsyError ? e.message : "Couldn’t load this from Etsy." };
     }
   };
-  const [shipping, processing, returns] = await Promise.all([
+  const [shipping, processing, returns, events] = await Promise.all([
     load<EtsyShippingProfile>(etsy.shippingProfiles),
     load<EtsyProcessingProfile>(etsy.processingProfiles),
     load<EtsyReturnPolicy>(etsy.returnPolicies),
+    recentEvents(session.shop),
   ]);
 
   return {
     settings,
     connected: true as const,
     etsyCurrency: etsy.connection.etsyCurrency,
+    canReadOrders: etsy.canReadOrders,
+    events: events.map((e) => ({ id: e.id, ok: e.ok, message: e.message, at: e.createdAt.toISOString() })),
     shipping: { error: shipping.error, items: shipping.items.map((p) => ({ id: String(p.shipping_profile_id), label: p.title })) },
     processing: processingOptions(processing),
     returns: { error: returns.error, items: returns.items.map((p) => ({ id: String(p.return_policy_id), label: returnLabel(p) })) },
@@ -84,12 +90,22 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const form = await request.formData();
 
+  if (form.get("intent") === "allow-orders") {
+    try {
+      const url = await beginConnect(session.shop, [ETSY_SCOPES.orders], "/app/export-settings");
+      return { ok: false, error: null, url };
+    } catch (e) {
+      console.error(e);
+      return { ok: false, error: e instanceof Error ? e.message : "Something went wrong.", url: null };
+    }
+  }
+
   const adj = parseFloat(String(form.get("priceAdjustment") || "0").replace(",", "."));
   if (!Number.isFinite(adj) || adj < -90 || adj > 1000)
-    return { ok: false, error: "Price adjustment must be between -90% and 1000%." };
+    return { ok: false, error: "Price adjustment must be between -90% and 1000%.", url: null };
   const qty = parseInt(String(form.get("untrackedQuantity") || "1"), 10);
   if (!Number.isFinite(qty) || qty < 1 || qty > 999)
-    return { ok: false, error: "Quantity for products that don’t track stock must be between 1 and 999." };
+    return { ok: false, error: "Quantity for products that don’t track stock must be between 1 and 999.", url: null };
 
   const whoMade = String(form.get("whoMade"));
   const whenMade = String(form.get("whenMade"));
@@ -105,9 +121,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     returnPolicyId: optionalId(form.get("returnPolicyId")),
     priceAdjustment: Math.round(adj * 100) / 100,
     untrackedQuantity: qty,
+    autoUpdate: form.get("autoUpdate") === "true",
+    syncStock: form.get("syncStock") === "true",
   };
-  await prisma.exportSettings.upsert({ where: { shop: session.shop }, create: { shop: session.shop, ...data }, update: data });
-  return { ok: true, error: null };
+  const previous = await getExportSettings(session.shop);
+  // Turning stock sync on starts from now: earlier Etsy sales are already reflected in both shops.
+  const salesCheckedAt = data.syncStock && !previous.syncStock ? { salesCheckedAt: new Date() } : {};
+  await prisma.exportSettings.update({ where: { shop: session.shop }, data: { ...data, ...salesCheckedAt } });
+  return { ok: true, error: null, url: null };
 };
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
@@ -130,10 +151,18 @@ export default function ExportSettingsPage() {
   const [returnPolicyId, setReturnPolicyId] = useState(settings.returnPolicyId ?? "");
   const [priceAdjustment, setPriceAdjustment] = useState(String(settings.priceAdjustment));
   const [untrackedQuantity, setUntrackedQuantity] = useState(String(settings.untrackedQuantity));
+  const [autoUpdate, setAutoUpdate] = useState(settings.autoUpdate);
+  const [syncStock, setSyncStock] = useState(settings.syncStock);
+  const allow = useFetcher<typeof action>();
 
   useEffect(() => {
     if (save.state === "idle" && save.data?.ok) app.toast.show("Settings saved");
   }, [save.state, save.data, app]);
+
+  useEffect(() => {
+    // Etsy's sign-in page can't open inside the Shopify admin frame, so leave it for the top window.
+    if (allow.data?.url) window.open(allow.data.url, "_top");
+  }, [allow.data]);
 
   if (!data.connected) {
     return (
@@ -166,6 +195,8 @@ export default function ExportSettingsPage() {
         returnPolicyId,
         priceAdjustment,
         untrackedQuantity,
+        autoUpdate: String(autoUpdate),
+        syncStock: String(syncStock),
       },
       { method: "post" },
     );
@@ -177,6 +208,7 @@ export default function ExportSettingsPage() {
       </s-button>
 
       {save.data?.error && <s-banner tone="critical">{save.data.error}</s-banner>}
+      {allow.data?.error && <s-banner tone="critical">{allow.data.error}</s-banner>}
 
       <s-section heading="About your items">
         <s-stack direction="block" gap="base">
@@ -308,6 +340,57 @@ export default function ExportSettingsPage() {
           />
         </s-stack>
       </s-section>
+
+      <s-section heading="Automatic sync">
+        <s-stack direction="block" gap="base">
+          <s-checkbox
+            label="Update Etsy listings when products change in Shopify"
+            details="For products you sent to Etsy: title, description, tags, prices, SKUs and stock are updated a few minutes after you change them. Photos aren’t changed."
+            checked={autoUpdate}
+            onChange={(e: Event) => setAutoUpdate(checked(e))}
+          />
+          <s-checkbox
+            label="Keep stock in sync both ways"
+            details="When stock changes in Shopify, the linked Etsy listing gets the new quantity. When something sells on Etsy, its stock goes down in Shopify at your primary location. Covers products you imported from Etsy and products you sent to it."
+            checked={syncStock}
+            onChange={(e: Event) => setSyncStock(checked(e))}
+          />
+          {syncStock && !data.canReadOrders && (
+            <s-banner tone="warning" heading="Allow MakerMove to see Etsy orders">
+              <s-paragraph>
+                To lower Shopify stock when something sells on Etsy, MakerMove needs to see your Etsy orders. It only reads
+                which items sold and how many, and doesn’t keep buyer details. Save your settings first, then allow it on
+                Etsy.
+              </s-paragraph>
+              <s-button
+                slot="secondary-actions"
+                loading={allow.state !== "idle" || Boolean(allow.data?.url)}
+                onClick={() => allow.submit({ intent: "allow-orders" }, { method: "post" })}
+              >
+                Allow on Etsy
+              </s-button>
+            </s-banner>
+          )}
+          <s-text color="subdued">
+            Stock sync starts from the moment you turn it on; earlier Etsy sales aren’t applied. Cancelled Etsy orders
+            don’t add stock back in Shopify.
+          </s-text>
+        </s-stack>
+      </s-section>
+
+      {data.events.length > 0 && (
+        <s-section heading="Recent sync activity">
+          <s-stack direction="block" gap="small">
+            {data.events.map((e) => (
+              <s-stack key={e.id} direction="inline" gap="small" alignItems="center">
+                <s-badge tone={e.ok ? "success" : "critical"}>{e.ok ? "Done" : "Problem"}</s-badge>
+                <s-text color="subdued">{new Date(e.at).toLocaleString()}</s-text>
+                <s-text>{e.message}</s-text>
+              </s-stack>
+            ))}
+          </s-stack>
+        </s-section>
+      )}
     </s-page>
   );
 }

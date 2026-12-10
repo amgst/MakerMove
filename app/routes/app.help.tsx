@@ -27,6 +27,14 @@ const FAQ = [
     a: "Not by itself. MakerMove creates drafts, and Etsy charges its listing fee when you publish a draft on Etsy.",
   },
   {
+    q: "Can MakerMove keep Etsy up to date automatically?",
+    a: "Yes. In Etsy listing settings, turn on “Update Etsy listings when products change in Shopify” to send changes to title, description, tags, prices, SKUs and stock a few minutes after you make them. Turn on “Keep stock in sync both ways” so Shopify stock changes reach Etsy and Etsy sales lower Shopify stock. Recent sync activity, including any problems, is listed on the same page.",
+  },
+  {
+    q: "How does two-way stock sync work?",
+    a: "Shopify’s stock is the reference. When it changes, MakerMove gives the linked Etsy listing the same quantity. Every few minutes MakerMove checks Etsy for new orders and lowers Shopify stock at your primary location by what sold. It starts when you turn it on, ignores cancelled orders, and needs your permission to see Etsy orders. MakerMove reads only which items sold and how many, not buyer details.",
+  },
+  {
     q: "Why was a product skipped when sending to Etsy?",
     a: "Etsy allows at most 2 options per listing (for example Size and Color), needs at least one item in stock, and has a minimum price. The results list says which rule a product didn’t meet. Products imported from Etsy are already on Etsy, so they can’t be sent back.",
   },

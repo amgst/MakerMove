@@ -10,10 +10,15 @@ import { decrypt, encrypt, pkceChallenge, randomToken } from "./crypto.server";
 const AUTHORIZE_URL = "https://www.etsy.com/oauth/connect";
 const TOKEN_URL = "https://api.etsy.com/v3/public/oauth/token";
 const API = "https://api.etsy.com/v3/application";
-/** Read-only by default; listings_w is asked for only when the merchant turns on sending products to Etsy. */
+/**
+ * Read-only by default. More is asked for only when the merchant turns a feature on:
+ * listings_w to send products to Etsy, transactions_r to see Etsy sales for stock sync.
+ */
 const READ_SCOPES = ["listings_r", "shops_r"];
-const WRITE_SCOPES = [...READ_SCOPES, "listings_w"];
-export const canWrite = (scopes: string | null | undefined) => (scopes ?? "").split(" ").includes("listings_w");
+export const ETSY_SCOPES = { write: "listings_w", orders: "transactions_r" } as const;
+const hasScope = (scopes: string | null | undefined, scope: string) => (scopes ?? "").split(" ").includes(scope);
+export const canWrite = (scopes: string | null | undefined) => hasScope(scopes, ETSY_SCOPES.write);
+export const canReadOrders = (scopes: string | null | undefined) => hasScope(scopes, ETSY_SCOPES.orders);
 const STATE_TTL_MS = 15 * 60 * 1000;
 
 export class EtsyError extends Error {
@@ -51,19 +56,20 @@ export const etsyConfigured = () => Boolean(process.env.ETSY_API_KEY && process.
 
 /**
  * Start "Connect Etsy": store a PKCE verifier for this shop and return Etsy's consent URL.
- * Asks for write access when `write` is true, or when the current connection already has it,
- * so reconnecting never quietly takes away access the merchant granted.
+ * Asks for the read scopes, everything the current connection already has (so reconnecting never
+ * quietly takes away access the merchant granted), and `add`. After Etsy, the merchant returns to `returnTo`.
  */
-export async function beginConnect(shop: string, write?: boolean) {
+export async function beginConnect(shop: string, add: string[] = [], returnTo?: string) {
   const state = randomToken(24);
   const codeVerifier = randomToken(48);
-  if (write === undefined) {
-    const conn = await prisma.etsyConnection.findUnique({ where: { shop }, select: { scopes: true } });
-    write = canWrite(conn?.scopes);
-  }
-  const scopes = (write ? WRITE_SCOPES : READ_SCOPES).join(" ");
+  const conn = await prisma.etsyConnection.findUnique({ where: { shop }, select: { scopes: true } });
+  const known = new Set<string>(Object.values(ETSY_SCOPES));
+  const current = (conn?.scopes ?? "").split(" ").filter((s) => known.has(s));
+  const scopes = [...new Set([...READ_SCOPES, ...current, ...add])].join(" ");
   await prisma.etsyOAuthState.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - STATE_TTL_MS) } } });
-  await prisma.etsyOAuthState.create({ data: { state, shop, codeVerifier, scopes } });
+  await prisma.etsyOAuthState.create({
+    data: { state, shop, codeVerifier, scopes, returnTo: returnTo?.startsWith("/app") ? returnTo : null },
+  });
 
   const url = new URL(AUTHORIZE_URL);
   url.searchParams.set("response_type", "code");
@@ -92,10 +98,7 @@ async function tokenRequest(body: Record<string, string>): Promise<TokenResponse
   return json as TokenResponse;
 }
 
-/**
- * Finish "Connect Etsy": exchange the code, look up the Etsy shop and save the connection.
- * `grantedWrite` is true when this sign-in added permission to create listings.
- */
+/** Finish "Connect Etsy": exchange the code, look up the Etsy shop and save the connection. */
 export async function completeConnect(state: string, code: string) {
   const pending = await prisma.etsyOAuthState.findUnique({ where: { state } });
   if (!pending) throw new EtsyError("This Etsy sign-in link has expired. Start again from the app.");
@@ -126,9 +129,8 @@ export async function completeConnect(state: string, code: string) {
     refreshToken: encrypt(token.refresh_token),
     expiresAt: new Date(Date.now() + token.expires_in * 1000),
   };
-  const previous = await prisma.etsyConnection.findUnique({ where: { shop: pending.shop }, select: { scopes: true } });
   await prisma.etsyConnection.upsert({ where: { shop: pending.shop }, create: { shop: pending.shop, ...data }, update: data });
-  return { shop: pending.shop, grantedWrite: canWrite(pending.scopes) && !canWrite(previous?.scopes) };
+  return { shop: pending.shop, returnTo: pending.returnTo };
 }
 
 export async function disconnect(shop: string) {
@@ -227,6 +229,7 @@ export async function etsyFor(shop: string) {
   return {
     connection: conn,
     canWrite: canWrite(conn.scopes),
+    canReadOrders: canReadOrders(conn.scopes),
 
     listings: (state: ListingState, limit: number, offset: number) =>
       get<{ count: number; results: EtsyListing[] }>(`/shops/${conn.etsyShopId}/listings`, {
@@ -241,6 +244,16 @@ export async function etsyFor(shop: string) {
     listing: (id: string) => get<EtsyListing>(`/listings/${id}`, { includes: "Images" }),
 
     inventory: (id: string) => get<EtsyInventory>(`/listings/${id}/inventory`),
+
+    /** Orders created since `minCreated` (unix seconds), oldest first. Needs transactions_r. */
+    receipts: (minCreated: number, limit: number, offset: number) =>
+      get<{ count: number; results: EtsyReceipt[] }>(`${shopPath}/receipts`, {
+        min_created: minCreated,
+        limit,
+        offset,
+        sort_on: "created",
+        sort_order: "asc",
+      }),
 
     taxonomy: () => get<{ results: TaxonomyNode[] }>(`/seller-taxonomy/nodes`),
 
@@ -465,9 +478,38 @@ export type EtsyInventory = {
     product_id: number;
     sku: string;
     is_deleted?: boolean;
-    property_values: { property_id: number; property_name: string; values: string[] }[];
-    offerings: { offering_id: number; quantity: number; is_enabled: boolean; is_deleted?: boolean; price: EtsyMoney }[];
+    property_values: { property_id: number; property_name: string; value_ids?: number[]; values: string[] }[];
+    offerings: {
+      offering_id: number;
+      quantity: number;
+      is_enabled: boolean;
+      is_deleted?: boolean;
+      price: EtsyMoney;
+      readiness_state_id?: number | null;
+    }[];
   }[];
+  price_on_property?: number[];
+  quantity_on_property?: number[];
+  sku_on_property?: number[];
+  readiness_state_on_property?: number[] | null;
+};
+
+/** One line of an Etsy order. Only these fields are used; buyer details in the receipt are ignored. */
+export type EtsyTransaction = {
+  transaction_id: number;
+  listing_id: number | null;
+  product_id?: number | null;
+  quantity: number;
+  sku?: string | null;
+  is_digital?: boolean;
+  variations?: { formatted_name?: string; formatted_value?: string }[];
+  product_data?: { property_name?: string; values?: string[] }[];
+};
+
+export type EtsyReceipt = {
+  receipt_id: number;
+  status?: string;
+  transactions?: EtsyTransaction[];
 };
 
 export const money = (m: EtsyMoney | undefined) => (m && m.divisor ? m.amount / m.divisor : 0);

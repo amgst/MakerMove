@@ -20,11 +20,20 @@ Embedded Shopify app (React Router + Prisma/Neon, deploys to Vercel) that copies
 - **Sending again** updates the same listing (text, tags, inventory) and leaves photos alone. If the listing was deleted on Etsy, a new draft is created.
 - Links for both directions live in `ImportedListing` (`origin` = `etsy` or `shopify`), so products imported from Etsy can't be sent back as duplicates, and re-importing a listing that came from Shopify updates the original product.
 
+### Automatic sync
+
+Both are off by default and turned on in Etsy listing settings.
+
+- **Update Etsy listings when products change** (`autoUpdate`) — for products sent from Shopify. `products/update` and `inventory_levels/update` webhooks queue a `SyncJob` per product (20 s debounce). The job rewrites the listing only when its content fingerprint (`ImportedListing.contentHash`: text, tags, prices, SKUs) changed; otherwise it sends stock only.
+- **Two-way stock** (`syncStock`) — for every linked listing. Shopify stock → Etsy quantity (reads the Etsy inventory, changes only quantities, keeps Etsy's prices and variations). Etsy sales → Shopify: new Etsy order lines since `salesCheckedAt` lower Shopify stock at the primary location (`inventoryAdjustQuantities`, idempotent per Etsy transaction, recorded in `EtsySale`). Needs Etsy's `transactions_r` scope, asked for from the settings page. Shopify is the source of truth; cancelled Etsy orders aren't added back.
+- **`/cron/sync`** does the work (Etsy sales first, then queued listings) and must be called every few minutes with `Authorization: Bearer $CRON_SECRET`. Each shop's Etsy orders are checked at most every ~4 minutes because Etsy limits requests per day per app.
+- What sync did is logged in `SyncEvent` and shown under "Recent sync activity". Sync records are kept 30 days.
+
 ## Setup
 
 1. **Shopify app**: `npm run config:link` to create or link the app in the Partner Dashboard, then set `application_url` and `redirect_urls` in `shopify.app.toml` to your production URL and run `npm run deploy`.
 2. **Etsy app**: create one at <https://www.etsy.com/developers/your-apps>. Add the callback URL `https://<your-app-url>/etsy/callback`. It must match exactly, so use the fixed production URL, not a dev tunnel. Copy the keystring and shared secret.
-3. **Environment**: copy `.env.example` → `.env` (or set the values on Vercel). Fill in the Shopify keys, the Neon database URLs, `ETSY_API_KEY`, `ETSY_SHARED_SECRET` and `ENCRYPTION_KEY`.
+3. **Environment**: copy `.env.example` → `.env` (or set the values on Vercel). Fill in the Shopify keys, the Neon database URLs, `ETSY_API_KEY`, `ETSY_SHARED_SECRET`, `ENCRYPTION_KEY`, and `CRON_SECRET` (any long random string) for automatic sync.
 4. `npm install`, then `npm run setup` to apply the migrations, then `npm run dev`.
 
 ## Files
@@ -34,6 +43,9 @@ Embedded Shopify app (React Router + Prisma/Neon, deploys to Vercel) that copies
 | `app/lib/etsy.server.ts` | Etsy OAuth, token refresh, API reads, listing writes, and the category list |
 | `app/lib/importer.server.ts` | Etsy listing → Shopify `productSet`, inventory, publishing |
 | `app/lib/exporter.server.ts` | Shopify product → Etsy draft listing, inventory, photos |
+| `app/lib/sync.server.ts` | Automatic sync: job queue, stock to Etsy, Etsy sales to Shopify, activity log |
+| `app/routes/cron.sync.tsx` | Scheduled entry point for automatic sync (needs `CRON_SECRET`) |
+| `app/routes/webhooks.products.update.tsx`, `webhooks.inventory_levels.update.tsx` | Queue linked products for sync |
 | `app/routes/app.export.tsx` | Send to Etsy: Shopify products table with search, category and progress |
 | `app/routes/app.export-batch.tsx` | Resource route: list matching product IDs (GET), send a batch (POST) |
 | `app/routes/app.export-settings.tsx` | Etsy listing settings |

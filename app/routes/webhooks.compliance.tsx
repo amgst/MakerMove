@@ -26,6 +26,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         db.etsyOAuthState.deleteMany({ where: { shop } }),
         db.importSettings.deleteMany({ where: { shop } }),
         db.exportSettings.deleteMany({ where: { shop } }),
+        db.syncJob.deleteMany({ where: { shop } }),
+        db.etsySale.deleteMany({ where: { shop } }),
+        db.syncEvent.deleteMany({ where: { shop } }),
         db.importedListing.deleteMany({ where: { shop } }),
       ]);
       break;

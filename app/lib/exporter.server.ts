@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
-import type { ExportSettings } from "@prisma/client";
+import type { ExportSettings, ImportedListing } from "@prisma/client";
 import prisma from "../db.server";
 import { decodeEntities, EtsyError, type EtsyClient, type EtsyInventoryInput, type ListingForm } from "./etsy.server";
 
@@ -9,7 +10,7 @@ import { decodeEntities, EtsyError, type EtsyClient, type EtsyInventoryInput, ty
  * Sending a product again updates its listing (text, tags, prices, stock, SKUs) and leaves its photos alone.
  */
 
-type Admin = AdminApiContext;
+export type Admin = Pick<AdminApiContext, "graphql">;
 
 const MAX_IMAGES = 20;
 const MAX_TITLE = 140;
@@ -200,6 +201,8 @@ function onProperty(offers: Offer[], props: number[], pick: (o: Offer) => string
 export function planInventory(
   product: Pick<ShopifyProduct, "hasOnlyDefaultVariant" | "options" | "variants">,
   settings: Pick<ExportSettings, "priceAdjustment" | "untrackedQuantity" | "readinessStateId">,
+  /** Updating a listing that exists: a fully sold-out product is sent as sold out instead of refused. */
+  { forUpdate = false } = {},
 ) {
   const options = product.hasOnlyDefaultVariant
     ? []
@@ -224,7 +227,8 @@ export function planInventory(
   const cheap = offers.filter((o) => o.price < MIN_PRICE);
   if (cheap.length) throw new Error(`Etsy’s lowest price is ${MIN_PRICE.toFixed(2)}. Raise the price in Shopify first.`);
   const inStock = offers.filter((o) => o.quantity > 0);
-  if (!inStock.length) throw new Error("Out of stock. Etsy needs at least one item in stock to create a listing.");
+  if (!inStock.length && !forUpdate)
+    throw new Error("Out of stock. Etsy needs at least one item in stock to create a listing.");
 
   const props = CUSTOM_PROPERTIES.slice(0, options.length);
   const readiness = settings.readinessStateId ? Number(settings.readinessStateId) : undefined;
@@ -256,11 +260,75 @@ export function planInventory(
   return {
     inventory,
     /** Listing-level values createDraftListing asks for; the inventory call then sets the real ones. */
-    price: Math.min(...inStock.map((o) => o.price)),
+    price: Math.min(...(inStock.length ? inStock : offers).map((o) => o.price)),
     quantity: Math.min(MAX_QUANTITY, inStock.reduce((n, o) => n + o.quantity, 0)),
     hasVariations: props.length > 0,
     hasSku: offers.some((o) => o.sku),
   };
+}
+
+// ---------- Listing content ----------
+
+/** Everything MakerMove writes to an Etsy listing for a product, plus a fingerprint of it. */
+function listingContent(product: ShopifyProduct, settings: ExportSettings, forUpdate: boolean) {
+  const plan = planInventory(product, settings, { forUpdate });
+  const title = etsyTitle(product.title);
+  if (!title) throw new Error("The title has no characters Etsy accepts.");
+  const description = htmlToText(product.descriptionHtml) || title;
+  const tags = etsyTags(product.tags);
+  const weight = product.variants.nodes.find((v) => v.inventoryItem.measurement?.weight?.value)?.inventoryItem
+    .measurement?.weight;
+  const weightUnit = weight ? WEIGHT_UNITS[weight.unit] : undefined;
+
+  const content: ListingForm = {
+    title,
+    description,
+    tags: tags.join(","),
+    ...(weight && weightUnit ? { item_weight: weight.value, item_weight_unit: weightUnit } : {}),
+  };
+  // Stock is left out: it changes often, and stock-only changes are sent more cheaply (see sync.server.ts).
+  const withoutStock = plan.inventory.products.map((p) => ({
+    sku: p.sku,
+    values: p.property_values.map((v) => [v.property_name, v.values]),
+    prices: p.offerings.map((o) => o.price),
+  }));
+  const hash = createHash("sha256")
+    .update(JSON.stringify({ content, withoutStock, readiness: settings.readinessStateId, on: plan.inventory.price_on_property }))
+    .digest("base64url");
+  return { plan, content, hash };
+}
+
+/**
+ * Bring an Etsy listing created from a Shopify product up to date: its text, tags, prices and SKUs
+ * when they changed since the last send, and its stock. Returns false when the listing was deleted on
+ * Etsy (the link is then removed), true otherwise. Photos are never changed.
+ */
+export async function updateSentListing(
+  admin: Admin,
+  etsy: EtsyClient,
+  link: ImportedListing,
+  settings: ExportSettings,
+  { onlyIfChanged = false } = {},
+): Promise<{ deleted: true } | { deleted: false; contentChanged: boolean; title: string }> {
+  const product = await loadProduct(admin, link.shopifyProductId);
+  if (!product) throw new Error("This product no longer exists in Shopify.");
+  const { plan, content, hash } = listingContent(product, settings, true);
+  const contentChanged = !onlyIfChanged || hash !== link.contentHash;
+  try {
+    if (contentChanged) {
+      await etsy.updateListing(link.etsyListingId, content);
+      await etsy.updateInventory(link.etsyListingId, plan.inventory);
+    }
+  } catch (e) {
+    if (!(e instanceof EtsyError && e.status === 404)) throw e;
+    await prisma.importedListing.delete({ where: { id: link.id } });
+    return { deleted: true };
+  }
+  await prisma.importedListing.update({
+    where: { id: link.id },
+    data: { title: product.title, ...(contentChanged ? { contentHash: hash } : {}) },
+  });
+  return { deleted: false, contentChanged, title: product.title };
 }
 
 // ---------- Export ----------
@@ -294,34 +362,14 @@ export async function exportProduct(
     if (link?.origin === "etsy")
       throw new Error("This product was imported from Etsy, so it’s already on Etsy. Re-import it from the Etsy listings page instead.");
 
-    const plan = planInventory(product, settings);
-    const title = etsyTitle(product.title);
-    if (!title) throw new Error("The title has no characters Etsy accepts.");
-    const description = htmlToText(product.descriptionHtml) || title;
-    const tags = etsyTags(product.tags);
-    const weight = product.variants.nodes.find((v) => v.inventoryItem.measurement?.weight?.value)?.inventoryItem
-      .measurement?.weight;
-    const weightUnit = weight ? WEIGHT_UNITS[weight.unit] : undefined;
-
-    const content: ListingForm = {
-      title,
-      description,
-      tags: tags.join(","),
-      ...(weight && weightUnit ? { item_weight: weight.value, item_weight_unit: weightUnit } : {}),
-    };
-
     // Sent before: update that listing. If it was deleted on Etsy, create a new one.
     if (link) {
-      try {
-        await etsy.updateListing(link.etsyListingId, content);
-        await etsy.updateInventory(link.etsyListingId, plan.inventory);
-        await prisma.importedListing.update({ where: { id: link.id }, data: { title: product.title } });
-        return { productId, ok: true, action: "updated", listingId: link.etsyListingId, title: product.title, warnings: [] };
-      } catch (e) {
-        if (!(e instanceof EtsyError && e.status === 404)) throw e;
-        await prisma.importedListing.delete({ where: { id: link.id } });
-      }
+      const updated = await updateSentListing(admin, etsy, link, settings);
+      if (!updated.deleted)
+        return { productId, ok: true, action: "updated", listingId: link.etsyListingId, title: updated.title, warnings: [] };
     }
+
+    const { plan, content, hash } = listingContent(product, settings, false);
 
     const listing = await etsy.createDraftListing({
       ...content,
@@ -341,8 +389,15 @@ export async function exportProduct(
     // Link right away, so a retry after a later failure updates this draft instead of making another.
     await prisma.importedListing.upsert({
       where: { shop_etsyListingId: { shop, etsyListingId: listingId } },
-      create: { shop, etsyListingId: listingId, shopifyProductId: productId, title: product.title, origin: "shopify" },
-      update: { shopifyProductId: productId, title: product.title, origin: "shopify" },
+      create: {
+        shop,
+        etsyListingId: listingId,
+        shopifyProductId: productId,
+        title: product.title,
+        origin: "shopify",
+        contentHash: hash,
+      },
+      update: { shopifyProductId: productId, title: product.title, origin: "shopify", contentHash: hash },
     });
 
     const warnings: string[] = [];
@@ -350,6 +405,11 @@ export async function exportProduct(
       try {
         await etsy.updateInventory(listingId, plan.inventory);
       } catch (e) {
+        // Not in step with Etsy, so the next automatic update sends everything again.
+        await prisma.importedListing.update({
+          where: { shop_etsyListingId: { shop, etsyListingId: listingId } },
+          data: { contentHash: null },
+        });
         warnings.push(
           `The draft was created, but its variations, prices and SKUs couldn’t be saved (${e instanceof Error ? e.message : "Etsy error"}). Send it again to retry.`,
         );

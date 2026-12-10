@@ -3,5 +3,5 @@ export const brand = {
   appName: "MakerMove",
   developer: process.env.APP_DEVELOPER_NAME || "Wbify",
   supportEmail: process.env.SUPPORT_EMAIL || "",
-  privacyUpdated: "9 December 2026",
+  privacyUpdated: "10 December 2026",
 };
