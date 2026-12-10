@@ -12,15 +12,17 @@ import {
   EtsyError,
   etsyConfigured,
   etsyFor,
+  listingsPage,
   money,
 } from "../lib/etsy.server";
-import { LISTING_STATES, type ListingState } from "../lib/etsy.shared";
+import { LISTING_FILTERS, type ListingFilter } from "../lib/etsy.shared";
 import { importedMap, shopContext } from "../lib/importer.server";
 
 const PAGE_SIZE = 25;
 const BATCH = 5; // matches app.import.tsx
 
-const STATE_LABELS: Record<ListingState, string> = {
+const STATE_LABELS: Record<ListingFilter, string> = {
+  all: "All",
   active: "Active",
   draft: "Draft",
   inactive: "Inactive",
@@ -39,14 +41,15 @@ type Row = {
   hasVariations: boolean;
   productId: string | null;
   origin: string | null;
+  state: ListingFilter;
 };
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   const shop = session.shop;
   const url = new URL(request.url);
-  const param = url.searchParams.get("state") as ListingState;
-  const state = LISTING_STATES.includes(param) ? param : "active";
+  const param = url.searchParams.get("state") as ListingFilter;
+  const state = LISTING_FILTERS.includes(param) ? param : "all";
   const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
 
   const base = { configured: etsyConfigured(), state, page };
@@ -69,7 +72,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   };
 
   try {
-    const res = await etsy.listings(state, PAGE_SIZE, (page - 1) * PAGE_SIZE);
+    const res = await listingsPage(etsy, state, PAGE_SIZE, (page - 1) * PAGE_SIZE);
     const ids = res.results.map((l) => String(l.listing_id));
     const imported = await importedMap(shop, ids);
     const rows: Row[] = res.results.map((l) => {
@@ -85,6 +88,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         hasVariations: l.has_variations,
         productId: imported[String(l.listing_id)]?.productId ?? null,
         origin: imported[String(l.listing_id)]?.origin ?? null,
+        state: (LISTING_FILTERS.includes(l.state as ListingFilter) ? l.state : "active") as ListingFilter,
       };
     });
     return { ...base, connection, listings: { rows, count: res.count, error: null as string | null, reconnect: false } };
@@ -189,8 +193,13 @@ export default function Index() {
     setProgress({ done: 0, total: data.listings?.count ?? 0 });
     try {
       const res = await fetch(`/app/import?state=${data.state}`);
-      const json = (await res.json()) as { ids?: string[]; error?: string };
+      const json = (await res.json()) as { ids?: string[]; skipped?: number; error?: string };
       if (!res.ok || !json.ids) throw new Error(json.error || "Couldn’t load your Etsy listings.");
+      if (!json.ids.length) {
+        setProgress(null);
+        app.toast.show("Nothing to import: every listing here came from Shopify.");
+        return;
+      }
       await runImport(json.ids);
     } catch (e) {
       setImportError(e instanceof Error ? e.message : "Import failed");
@@ -296,7 +305,7 @@ export default function Index() {
               value={data.state}
               onChange={(e: Event) => go((e.currentTarget as HTMLSelectElement).value, 1)}
             >
-              {LISTING_STATES.map((s) => (
+              {LISTING_FILTERS.map((s) => (
                 <s-option key={s} value={s}>
                   {STATE_LABELS[s]}
                 </s-option>
@@ -306,7 +315,8 @@ export default function Index() {
               <s-button
                 disabled={importing || !count}
                 onClick={() => {
-                  if (confirm(`Import all ${count} ${STATE_LABELS[data.state].toLowerCase()} listings?`)) importAll();
+                  const what = data.state === "all" ? `all ${count} listings` : `all ${count} ${STATE_LABELS[data.state].toLowerCase()} listings`;
+                  if (confirm(`Import ${what}? Listings that came from Shopify are skipped.`)) importAll();
                 }}
               >
                 Import all ({count})
@@ -320,7 +330,9 @@ export default function Index() {
 
         {rows.length === 0 && !listings?.error ? (
           <s-box padding="base">
-            <s-text color="subdued">No {STATE_LABELS[data.state].toLowerCase()} listings in your Etsy shop.</s-text>
+            <s-text color="subdued">
+              {data.state === "all" ? "Your Etsy shop has no listings." : `No ${STATE_LABELS[data.state].toLowerCase()} listings in your Etsy shop.`}
+            </s-text>
           </s-box>
         ) : (
           <s-table
@@ -367,7 +379,13 @@ export default function Index() {
                         <s-link href={r.url} target="_blank">
                           {r.title}
                         </s-link>
-                        {r.hasVariations && <s-text color="subdued">Has variations</s-text>}
+                        {(data.state === "all" || r.hasVariations) && (
+                          <s-text color="subdued">
+                            {[data.state === "all" && STATE_LABELS[r.state], r.hasVariations && "Has variations"]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </s-text>
+                        )}
                       </s-stack>
                     </s-stack>
                   </s-table-cell>

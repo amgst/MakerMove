@@ -3,7 +3,8 @@
 Embedded Shopify app (React Router + Prisma/Neon, deploys to Vercel) that copies a merchant's Etsy listings into Shopify, and can send Shopify products to Etsy as draft listings.
 
 - **Connect Etsy** — OAuth 2.0 with PKCE, read-only scopes `listings_r shops_r`. Tokens are AES-256-GCM encrypted and refreshed automatically.
-- **Browse listings** — active, draft, inactive, sold out and expired, 25 per page, showing which are already imported.
+- **Browse listings** — all statuses by default (Etsy lists one status at a time, so "All" reads them in turn: active, draft, inactive, sold out, expired), or one status; 25 per page, showing which are already imported.
+- **Import all** skips listings MakerMove created from Shopify products, so a bulk import never overwrites those products.
 - **Import** selected listings or the whole shop. Runs in batches of 5 from the browser, so it stays within serverless time limits.
 - **What's copied** — title, description, up to 20 images, tags, weight, SKUs, variations (Etsy properties become Shopify options), per-variant price and stock at the primary location.
 - **Re-import** updates the same product (matched by `ImportedListing`), keeps variant IDs where the options match, and leaves images alone.

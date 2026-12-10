@@ -352,10 +352,48 @@ export function searchCategories(list: EtsyCategory[], q: string, limit = 30) {
 
 export type EtsyClient = NonNullable<Awaited<ReturnType<typeof etsyFor>>>;
 
+/**
+ * One page of listings for a status filter. Etsy lists one status at a time, so "all" counts each
+ * status, then reads the page across them in LISTING_STATES order (active first, expired last).
+ */
+export async function listingsPage(etsy: EtsyClient, filter: ListingFilter, limit: number, offset: number) {
+  if (filter !== "all") return etsy.listings(filter, limit, offset);
+
+  const counts = await Promise.all(LISTING_STATES.map((s) => etsy.listings(s, 1, 0).then((r) => r.count)));
+  const results: EtsyListing[] = [];
+  let skip = offset;
+  for (const [i, state] of LISTING_STATES.entries()) {
+    const need = limit - results.length;
+    if (need <= 0) break;
+    if (skip >= counts[i]) {
+      skip -= counts[i];
+      continue;
+    }
+    const page = await etsy.listings(state, Math.min(need, counts[i] - skip), skip);
+    results.push(...page.results);
+    skip = 0;
+  }
+  return { count: counts.reduce((a, b) => a + b, 0), results };
+}
+
+/** Every listing id for a status filter, for "Import all". */
+export async function allListingIds(etsy: EtsyClient, filter: ListingFilter) {
+  const ids: string[] = [];
+  for (const state of filter === "all" ? LISTING_STATES : [filter]) {
+    for (let offset = 0, seen = 0; ; offset += 100) {
+      const page = await etsy.listings(state, 100, offset);
+      ids.push(...page.results.map((l) => String(l.listing_id)));
+      seen += page.results.length;
+      if (page.results.length < 100 || seen >= page.count) break;
+    }
+  }
+  return ids;
+}
+
 // ---------- Types (the fields this app uses) ----------
 
-import { LISTING_STATES, type ListingState } from "./etsy.shared";
-export { LISTING_STATES, type ListingState };
+import { LISTING_FILTERS, LISTING_STATES, type ListingFilter, type ListingState } from "./etsy.shared";
+export { LISTING_FILTERS, LISTING_STATES, type ListingFilter, type ListingState };
 
 export type EtsyMoney = { amount: number; divisor: number; currency_code: string };
 

@@ -1,11 +1,13 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { EtsyError, etsyFor, LISTING_STATES, type ListingState } from "../lib/etsy.server";
+import prisma from "../db.server";
+import { allListingIds, EtsyError, etsyFor, LISTING_FILTERS, type ListingFilter } from "../lib/etsy.server";
 import { getSettings, importListing, shopContext, type ImportResult } from "../lib/importer.server";
 
 /**
  * Resource route used by the listings page (App Bridge adds the session token to these fetches).
- * GET  ?state=active  → every listing id in that state, for "Import all".
+ * GET  ?state=all     → every listing id for that status filter, for "Import all". Listings MakerMove
+ *                       created from Shopify products are left out, so a bulk import can't overwrite those products.
  * POST ids=1,2,3      → imports up to BATCH listings and returns one result per listing.
  */
 
@@ -19,16 +21,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const etsy = await etsyFor(session.shop);
   if (!etsy) return Response.json({ error: "Connect your Etsy shop first." }, { status: 400 });
 
-  const param = new URL(request.url).searchParams.get("state") as ListingState;
-  const state = LISTING_STATES.includes(param) ? param : "active";
+  const param = new URL(request.url).searchParams.get("state") as ListingFilter;
+  const filter = LISTING_FILTERS.includes(param) ? param : "all";
   try {
-    const ids: string[] = [];
-    for (let offset = 0; ; offset += 100) {
-      const page = await etsy.listings(state, 100, offset);
-      ids.push(...page.results.map((l) => String(l.listing_id)));
-      if (page.results.length < 100 || ids.length >= page.count) break;
-    }
-    return Response.json({ ids });
+    const ids = await allListingIds(etsy, filter);
+    const fromShopify = await prisma.importedListing.findMany({
+      where: { shop: session.shop, origin: "shopify", etsyListingId: { in: ids } },
+      select: { etsyListingId: true },
+    });
+    const skip = new Set(fromShopify.map((r) => r.etsyListingId));
+    return Response.json({ ids: ids.filter((id) => !skip.has(id)), skipped: skip.size });
   } catch (e) {
     console.error(e);
     return Response.json({ error: e instanceof EtsyError ? e.message : "Couldn’t load your Etsy listings." }, { status: 502 });
